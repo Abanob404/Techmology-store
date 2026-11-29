@@ -19,6 +19,7 @@ async function loadExcelExportLibraries(){
 }
 
 
+let mfaSetupNoticeDone = false;
 async function adminFetch(input, init = {}) {
     const options = { ...init };
     const headers = new Headers(options.headers || {});
@@ -28,11 +29,21 @@ async function adminFetch(input, init = {}) {
     const res = await nativeFetch(input, options);
     if (res.status === 403) {
         // R3: mandatory 2FA - send the user to the page where it is enabled.
-        res.clone().json().then(d => { if (d && d.code === 'MFA_SETUP_REQUIRED') { try { window.switchTab && window.switchTab('system'); } catch (_) {} showToast('🔐 ' + d.message); } }).catch(() => {});
+        // Redirect and toast ONCE per lockout. Doing this on every blocked request caused a
+        // switchTab -> v9LoadSystem -> 403 loop that re-rendered the page every second and
+        // made the 2FA setup button unclickable.
+        res.clone().json().then(d => {
+            if (d && d.code === 'MFA_SETUP_REQUIRED' && !mfaSetupNoticeDone) {
+                mfaSetupNoticeDone = true;
+                try { window.switchTab && window.switchTab('system'); } catch (_) {}
+                showToast('🔐 ' + d.message);
+            }
+        }).catch(() => {});
     }
     return res;
 }
 window.adminFetch = adminFetch;
+window.__resetMfaSetupNotice = () => { mfaSetupNoticeDone = false; };
 const ADMIN_IMAGE_FALLBACK = './assets/no-image.svg';
 
 function adminSafeImageUrl(url) {
@@ -194,6 +205,7 @@ window.login = login;
 function logout() {
     sessionStorage.removeItem('tech_current_user');
     sessionStorage.removeItem('tech_admin_token');
+    window.__resetMfaSetupNotice && window.__resetMfaSetupNotice();
     checkAuth();
 }
 window.logout = logout;
@@ -3648,14 +3660,22 @@ document.addEventListener('keydown', (event) => {
   const eventLabels={page_view:'فتح صفحة',product_view:'شاهد منتج',add_to_cart:'أضاف للسلة',remove_from_cart:'حذف من السلة',checkout_started:'بدأ إتمام الطلب',checkout_contact:'أدخل بيانات التواصل',checkout_quote:'حسب الشحن/الإجمالي',order_submitted:'أرسل طلباً',order_completed:'تم البيع',whatsapp_click:'فتح واتساب',share:'مشاركة',search:'بحث',return_started:'بدأ استبدال/استرجاع'};
   window.v9OpenVisitorJourney=async visitorId=>{if(!visitorId)return;try{const d=await api(`/api/admin/visitors/${encodeURIComponent(visitorId)}/journey`),v=d.visitor||{};document.getElementById('v9VisitorJourney')?.remove();const modal=document.createElement('div');modal.id='v9VisitorJourney';modal.className='v9-mfa-overlay v9-journey-overlay';const orderCards=(d.orders||[]).map(o=>`<article><b>${esc(o.orderNumber)}</b><span>${money(o.total)}</span><small>${fmt(o.createdAt)} • ${esc(o.status)}</small></article>`).join('')||'<p class="v9-empty">لا توجد طلبات مرتبطة بهذا الزائر.</p>';const sessions=(d.sessions||[]).map(x=>`<article><header><b>${esc(x.source||'مباشر')}</b><span>${fmt(x.startedAt)}</span></header><p><strong>الدخول:</strong> <code>${esc(x.entryPage||'—')}</code></p><p><strong>الخروج:</strong> <code>${esc(x.exitPage||'—')}</code></p><small>${x.pageCount||0} صفحة • ${Math.round(Number(x.activeSeconds||0)/60*10)/10} دقيقة • ${esc(x.device||'')} ${esc(x.browser||'')}</small>${x.referrer?`<em dir="ltr">${esc(x.referrer)}</em>`:''}</article>`).join('')||'<p class="v9-empty">لا توجد جلسات.</p>';const events=(d.events||[]).map(e=>`<div class="v9-journey-event"><span class="material-symbols-outlined">${e.type==='order_completed'?'paid':e.type==='add_to_cart'?'add_shopping_cart':e.type==='product_view'?'visibility':e.type==='checkout_started'?'shopping_cart_checkout':'radio_button_checked'}</span><div><b>${esc(eventLabels[e.type]||e.type)}</b><small>${e.productTitle?esc(e.productTitle):esc(e.path||'')} ${e.value?` • ${money(e.value)}`:''}</small></div><time>${fmt(e.createdAt)}</time></div>`).join('')||'<p class="v9-empty">لا توجد أحداث مسجلة.</p>';modal.innerHTML=`<div class="v9-journey-card"><header><div><small>Visitor Intelligence</small><h3>${v.knownCustomerName?esc(v.knownCustomerName):'زائر غير معروف'}</h3><p dir="ltr">${esc(v.visitorId||visitorId)}</p></div><button class="v9-journey-close">×</button></header><div class="v9-journey-facts"><article><small>المصدر الحالي</small><b>${esc(v.source||'مباشر')}</b><em>${esc(v.utmCampaign||v.medium||'')}</em></article><article><small>أول مصدر</small><b>${esc(v.firstSource||'مباشر')}</b><em dir="ltr">${esc(v.firstReferrer||'بدون Referrer')}</em></article><article><small>الموقع التقريبي</small><b>${esc(v.location||[v.city,v.country].filter(Boolean).join(' / ')||'غير معروف')}</b><em dir="ltr">${esc(v.ip||'')}</em></article><article><small>الجهاز</small><b>${esc(v.device||v.deviceType||'غير معروف')}</b><em>${esc(v.browser||'')} • ${esc(v.os||'')} • ${esc(v.screen||'')}</em></article><article><small>أول زيارة</small><b>${fmt(v.firstSeenAt)}</b><em>${v.sessionCount||0} جلسة</em></article><article><small>آخر زيارة</small><b>${fmt(v.lastSeenAt)}</b><em>${v.visitCount||0} تفاعل/زيارة صفحة</em></article></div><div class="v9-journey-columns"><section><h4>الجلسات</h4><div class="v9-journey-sessions">${sessions}</div></section><section><h4>الطلبات المرتبطة</h4><div class="v9-journey-orders">${orderCards}</div><h4>تسلسل التفاعل</h4><div class="v9-journey-events">${events}</div></section></div></div>`;document.body.appendChild(modal);modal.querySelector('.v9-journey-close').onclick=()=>modal.remove();modal.addEventListener('click',e=>{if(e.target===modal)modal.remove();});}catch(e){alert(e.message);}};
 
-  window.v9LoadSystem=async()=>{try{await loadSecurity();}catch(_){}try{const [h,pos]=await Promise.all([api('/api/admin/system/health'),api('/api/admin/pos/health')]);const ok=(name,value,sub='')=>`<article class="${value?'ok':'bad'}"><span class="material-symbols-outlined">${value?'check_circle':'error'}</span><div><small>${name}</small><b>${value?'سليم':'يحتاج مراجعة'}</b>${sub?`<em>${esc(sub)}</em>`:''}</div></article>`;document.getElementById('v9HealthGrid').innerHTML=ok('MongoDB',h.database?.ok)+ok('Cloudinary',h.cloudinary?.ok)+ok('POS API',pos.configured,pos.lastProductSync?`آخر مزامنة ${fmt(pos.lastProductSync)}`:'لا توجد مزامنة مسجلة')+ok('Cloud Backup',!!h.backup?.last,h.backup?.last?`آخر نسخة ${fmt(h.backup.last.createdAt)}`:(h.backup?.cronConfigured?'جاهز لأول نسخة':'CRON_SECRET غير مضبوط'));
+  window.v9LoadSystem=async()=>{let secUser={};try{secUser=(await loadSecurity())||{};}catch(_){}
+    if(!secUser.totpEnabled){
+      // Until 2FA is enabled the server blocks every admin API except the setup endpoints
+      // (403 MFA_SETUP_REQUIRED), so skip the health/backup calls instead of failing them.
+      const grid=document.getElementById('v9HealthGrid');if(grid)grid.innerHTML='<p class="v9-muted">فعّل التحقق بخطوتين (2FA) من كارت "أمان حساب الإدارة" أولاً، وبعدها يظهر فحص حالة النظام هنا.</p>';
+      const posBox=document.getElementById('v9PosHealth');if(posBox)posBox.innerHTML='<p class="v9-muted">متاح بعد تفعيل 2FA.</p>';
+      return;
+    }
+    try{const [h,pos]=await Promise.all([api('/api/admin/system/health'),api('/api/admin/pos/health')]);const ok=(name,value,sub='')=>`<article class="${value?'ok':'bad'}"><span class="material-symbols-outlined">${value?'check_circle':'error'}</span><div><small>${name}</small><b>${value?'سليم':'يحتاج مراجعة'}</b>${sub?`<em>${esc(sub)}</em>`:''}</div></article>`;document.getElementById('v9HealthGrid').innerHTML=ok('MongoDB',h.database?.ok)+ok('Cloudinary',h.cloudinary?.ok)+ok('POS API',pos.configured,pos.lastProductSync?`آخر مزامنة ${fmt(pos.lastProductSync)}`:'لا توجد مزامنة مسجلة')+ok('Cloud Backup',!!h.backup?.last,h.backup?.last?`آخر نسخة ${fmt(h.backup.last.createdAt)}`:(h.backup?.cronConfigured?'جاهز لأول نسخة':'CRON_SECRET غير مضبوط'));
       document.getElementById('v9PosHealth').innerHTML=`<div><span>الربط</span><b>${pos.configured?'✅ مفعّل':'❌ غير مضبوط'}</b></div><div><span>منتجات من POS</span><b>${pos.syncedProducts||0}</b></div><div><span>طلبات بانتظار POS</span><b>${pos.pendingOrders||0}</b></div><div><span>استلمها POS</span><b>${pos.receivedOrders||0}</b></div><div><span>آخر مزامنة منتجات</span><b>${fmt(pos.lastProductSync)}</b></div>`;
       await Promise.allSettled([loadBackups(),loadSessions()]);
     }catch(e){toast('❌ '+e.message);}};
 
-  async function loadSecurity(){const d=await api('/api/admin/me');const u=d.user||{};const box=document.getElementById('v9Security');if(!box)return;if(u.totpEnabled){box.innerHTML=`<div class="v9-sec-on"><span class="material-symbols-outlined">verified</span><div><b>المصادقة الثنائية مفعلة</b><small>أي تسجيل دخول جديد يحتاج رمز Authenticator.</small></div></div><div class="v9-inline-form"><input id="v9Disable2faCode" inputmode="numeric" maxlength="6" placeholder="رمز 6 أرقام"><button onclick="window.v9Disable2fa()">إلغاء 2FA</button></div>`;}else{box.innerHTML=`<p class="v9-muted">فعّل 2FA لحماية لوحة الإدارة حتى لو تسربت كلمة المرور.</p><button class="v9-primary" onclick="window.v9Setup2fa()"><span class="material-symbols-outlined">enhanced_encryption</span> إعداد Authenticator</button><div id="v9TotpSetup"></div>`;}}
+  async function loadSecurity(){const d=await api('/api/admin/me');const u=d.user||{};const box=document.getElementById('v9Security');if(!box)return u;if(u.totpEnabled){box.dataset.state='on';box.innerHTML=`<div class="v9-sec-on"><span class="material-symbols-outlined">verified</span><div><b>المصادقة الثنائية مفعلة</b><small>أي تسجيل دخول جديد يحتاج رمز Authenticator.</small></div></div><div class="v9-inline-form"><input id="v9Disable2faCode" inputmode="numeric" maxlength="6" placeholder="رمز 6 أرقام"><button onclick="window.v9Disable2fa()">إلغاء 2FA</button></div>`;}else if(box.dataset.state!=='setup'){box.dataset.state='setup';box.innerHTML=`<p class="v9-muted">فعّل 2FA لحماية لوحة الإدارة حتى لو تسربت كلمة المرور.</p><button class="v9-primary" onclick="window.v9Setup2fa()"><span class="material-symbols-outlined">enhanced_encryption</span> إعداد Authenticator</button><div id="v9TotpSetup"></div>`;}return u;}
   window.v9Setup2fa=async()=>{try{const d=await api('/api/admin/security/2fa/setup',{method:'POST'});const box=document.getElementById('v9TotpSetup');box.innerHTML=`<div class="v9-totp-setup"><p>أضف حساباً جديداً في Google/Microsoft Authenticator واختر <b>Enter setup key</b>.</p><label>المفتاح السري</label><div class="v9-secret"><code>${esc(d.secret)}</code><button data-secret="${esc(d.secret)}" onclick="navigator.clipboard.writeText(this.dataset.secret);showToast('تم النسخ')">نسخ</button></div><input id="v9TotpCode" inputmode="numeric" maxlength="6" placeholder="اكتب الكود الظاهر في التطبيق"><button onclick="window.v9Enable2fa()">تأكيد وتفعيل</button></div>`;}catch(e){alert(e.message);}};
-  window.v9Enable2fa=async()=>{const code=document.getElementById('v9TotpCode')?.value||'';try{await api('/api/admin/security/2fa/enable',{method:'POST',body:{code}});const u=user();if(u){u.totpEnabled=true;sessionStorage.setItem('tech_current_user',JSON.stringify(u));}toast('✅ تم تفعيل 2FA');loadSecurity();}catch(e){alert(e.message);}};
+  window.v9Enable2fa=async()=>{const code=document.getElementById('v9TotpCode')?.value||'';try{await api('/api/admin/security/2fa/enable',{method:'POST',body:{code}});const u=user();if(u){u.totpEnabled=true;sessionStorage.setItem('tech_current_user',JSON.stringify(u));}toast('✅ تم تفعيل 2FA');window.__resetMfaSetupNotice&&window.__resetMfaSetupNotice();window.v9LoadSystem();}catch(e){alert(e.message);}};
   window.v9Disable2fa=async()=>{const code=document.getElementById('v9Disable2faCode')?.value||'';if(!confirm('إلغاء المصادقة الثنائية لهذا الحساب؟'))return;try{await api('/api/admin/security/2fa/disable',{method:'POST',body:{code}});toast('تم إلغاء 2FA');loadSecurity();}catch(e){alert(e.message);}};
 
   async function loadSessions(){const rows=await api('/api/admin/security/sessions');const host=document.getElementById('v9Sessions');if(!host)return;host.innerHTML=rows.length?rows.map(s=>`<article class="${s.current?'current':''}"><span class="material-symbols-outlined">${/mobile|iphone|android/i.test(s.userAgent||'')?'smartphone':'computer'}</span><div><b>${esc(s.deviceLabel||'جهاز')}</b><small>${esc(s.ip||'IP غير معروف')} • آخر نشاط ${fmt(s.lastSeenAt)}</small></div>${s.current?'<strong>الجلسة الحالية</strong>':s.revokedAt?'<strong>منتهية</strong>':`<button onclick="window.v9RevokeSession('${s._id}')">إنهاء</button>`}</article>`).join(''):'<p class="v9-empty">لا توجد جلسات.</p>';}
