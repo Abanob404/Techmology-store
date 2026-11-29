@@ -3523,11 +3523,13 @@ app.put('/api/admin/orders/:orderId/shipping', requireAdminAuth, requirePermissi
 app.get('/api/admin/notifications', requireAdminAuth, async(req,res)=>{
   try{
     const settings=await getOrCreateSettings(); const low=Math.max(0,Number(settings.lowStockThreshold)||3); const since=new Date(Date.now()-24*60*60*1000);
-    const [newOrders,pendingReviews,pendingReturns,lowStock,failedBackup]=await Promise.all([
-      Order.countDocuments({status:'pending'}),Review.countDocuments({$or:[{status:'pending'},{status:{$exists:false},approved:false}]}),ReturnRequest.countDocuments({status:'pending'}),Product.countDocuments({isHidden:{$ne:true},stockQuantity:{$gt:0,$lte:low}}),BackupRecord.findOne({status:'failed',createdAt:{$gte:since}}).sort({createdAt:-1}).lean()
+    const [newOrders,pendingReviews,pendingReturns,lowStock,failedBackup,newMaintenance]=await Promise.all([
+      Order.countDocuments({status:'pending'}),Review.countDocuments({$or:[{status:'pending'},{status:{$exists:false},approved:false}]}),ReturnRequest.countDocuments({status:'pending'}),Product.countDocuments({isHidden:{$ne:true},stockQuantity:{$gt:0,$lte:low}}),BackupRecord.findOne({status:'failed',createdAt:{$gte:since}}).sort({createdAt:-1}).lean(),
+      (hasAllPermission(req.adminUser)||permsOf(req.adminUser).includes('manage_orders'))?MaintenanceRequest.countDocuments({status:'new'}):0
     ]);
     const items=[];
     if(newOrders)items.push({type:'orders',icon:'receipt_long',title:`${newOrders} طلب جديد`,text:'طلبات من الموقع تنتظر إنشاء فاتورة البيع داخل Technology POS',tab:'orders',count:newOrders,priority:'high'});
+    if(newMaintenance)items.push({type:'maintenance',icon:'home_repair_service',title:`${newMaintenance} طلب صيانة جديد`,text:'طلبات صيانة من العملاء تنتظر المتابعة',tab:'maintenance',count:newMaintenance,priority:'high'});
     if(pendingReviews)items.push({type:'reviews',icon:'reviews',title:`${pendingReviews} تقييم بانتظار المراجعة`,text:'راجع آراء العملاء قبل نشرها',tab:'reviews',count:pendingReviews,priority:'medium'});
     if(pendingReturns)items.push({type:'returns',icon:'assignment_return',title:`${pendingReturns} طلب استبدال أو استرجاع`,text:'طلبات ما بعد البيع تحتاج إجراء',tab:'returns',count:pendingReturns,priority:'high'});
     if(lowStock)items.push({type:'stock',icon:'inventory_2',title:`${lowStock} منتج منخفض المخزون`,text:`الكمية أقل من أو تساوي ${low}`,tab:'products',filter:'low_stock',count:lowStock,priority:'medium'});
