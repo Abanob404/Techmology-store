@@ -3718,15 +3718,16 @@ document.addEventListener('keydown', (event) => {
   const NAV = [
     ['overview','الرئيسية',['dashboard']],
     ['store','المتجر',['products','missing-images','media']],
-    ['sales','المبيعات والعملاء',['orders','customers','recovery','returns']],
+    ['sales','المبيعات والعملاء',['orders','maintenance','customers','recovery','returns']],
     ['marketing','التسويق والمحتوى',['growth','reviews']],
     ['analytics','التحليلات',['intelligence','analytics']],
-    ['operations','التشغيل',['system','backup']],
+    ['operations','التشغيل',['system','backup','maintenance-catalog']],
     ['security','الإدارة والنظام',['users','logs','api']],
     ['settings','الإعدادات',['settings']]
   ];
   const LABELS = {
     dashboard:['space_dashboard','لوحة التحكم'], products:['inventory_2','المنتجات والمخزون'], 'missing-images':['add_photo_alternate','منتجات بدون صور'], media:['photo_library','الصور والوسائط'],
+    maintenance:['home_repair_service','طلبات الصيانة'], 'maintenance-catalog':['design_services','إدارة صفحة الصيانة'],
     orders:['receipt_long','الطلبات'], customers:['contacts','العملاء'], recovery:['shopping_cart_checkout','السلات غير المكتملة'], returns:['assignment_return','الاستبدال والاسترجاع'],
     growth:['campaign','التسويق والعروض'], reviews:['reviews','تقييمات العملاء'], intelligence:['query_stats','مؤشرات المبيعات'], analytics:['analytics','الزوار والتقارير'],
     system:['health_and_safety','حالة النظام والأمان'], backup:['backup','النسخ الاحتياطي'], users:['group','المستخدمون والصلاحيات'],
@@ -3773,7 +3774,7 @@ document.addEventListener('keydown', (event) => {
       const h=document.createElement('div');h.className='v10-nav-group-title';h.textContent=GROUP_LABELS[group];nav.appendChild(h);
       existing.forEach(btn=>{
         const key=btn.id.replace('tab-','');const meta=LABELS[key];
-        if(meta)btn.innerHTML=`<span class="material-symbols-outlined text-[20px]">${meta[0]}</span><span>${meta[1]}</span>${key==='missing-images'?'<b id="missingImagesNavCount" hidden>0</b>':''}`;
+        if(meta)btn.innerHTML=`<span class="material-symbols-outlined text-[20px]">${meta[0]}</span><span>${meta[1]}</span>${key==='missing-images'?'<b id="missingImagesNavCount" hidden>0</b>':''}${key==='maintenance'?'<small id="techSrvBadge" class="mr-2 text-[10px] rounded-full bg-sky-500 text-white px-2 py-0.5" hidden></small>':''}`;
         btn.classList.add('v10-nav-item'); nav.appendChild(btn);
       });
     });
