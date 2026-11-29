@@ -4,3 +4,6 @@
 @keyframes tech-tour-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 @media (max-width:630px){.tech-tour-help{left:14px;bottom:85px;padding:10px 12px;font-size:11px}.tech-tour-pop{position:fixed!important;left:9px!important;right:9px!important;bottom:12px!important;top:auto!important;width:calc(100vw - 18px)!important;border-radius:18px;padding:19px}.tech-tour-pop h3{font-size:18px}.tech-tour-pop p{font-size:12px}.tech-tour-pop footer{display:none}}
 @media(prefers-reduced-motion:reduce){.tech-tour-spot,.tech-tour-pop,.tech-tour-help{animation:none!important;transition:none!important}}
+
+/* v-colors-fix: readable helper text in light mode */
+html:not(.dark) .tech-tour-pop footer,html:not(.dark) .tech-tour-steps,html:not(.dark) .tech-tour-skip{color:#556580}

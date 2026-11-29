@@ -1,4 +1,4 @@
-const CACHE_NAME = 'technology-store-v10-6-0-ux-1';
+const CACHE_NAME = 'technology-store-v10-6-0-ux-2-favicon';
 const APP_SHELL = [
   '/',
   '/products',
@@ -11,6 +11,8 @@ const APP_SHELL = [
   '/logo.webp',
   '/main-banner.webp',
   '/favicon.svg',
+  '/favicon-32.png',
+  '/favicon-64.png',
   '/manifest.json',
   '/icon-192.png',
   '/icon-512-maskable.png',

@@ -1502,3 +1502,44 @@ body.direct-product-route #productModal{background:rgb(var(--color-background));
 .v8-campaign-form.v8-offers-label-form { grid-template-columns: minmax(180px,1fr) auto auto; margin-top:10px; }
 .v8-offers-label-form button:disabled { opacity:.5; cursor:not-allowed; }
 @media(max-width:767px) { .v8-campaign-form.v8-offers-label-form { grid-template-columns:1fr; } }
+
+/* Native <select> popups: readable options in light and dark mode (v-colors-fix) */
+html{color-scheme:light}
+html.dark{color-scheme:dark}
+select option,select optgroup{background-color:#ffffff;color:#1a1c1e}
+html.dark select option,html.dark select optgroup{background-color:#161c23;color:#dee3e8}
+select option:disabled{color:#8a94a0}
+select option:checked{background-color:#1a8fd6;color:#ffffff}
+
+/* Light-mode contrast fixes (v-colors-fix) */
+html:not(.dark) .text-blue-400{color:#1d6fb8!important}
+html:not(.dark) .text-slate-400{color:#5b6b82!important}
+html:not(.dark) .tech-tour-steps,html:not(.dark) .tech-tour-skip{color:#556580!important}
+html.dark select option:checked{background-color:#1a8fd6;color:#ffffff}
+
+/* Bare form controls (no utility classes) follow the active theme.
+   :where() keeps specificity at zero so every classed input still wins. */
+input:where(:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color]):not([type=submit]):not([type=button]):not([type=image]):not([type=hidden])),textarea,select{background-color:rgb(var(--color-surface-container-high));color:rgb(var(--color-on-surface));border:1px solid rgb(var(--color-outline-variant));border-radius:10px;padding:9px 12px}
+:where(input,textarea)::placeholder{color:rgb(var(--color-on-surface-variant))}
+
+/* Variables used by merch/insight widgets but never defined (they fell back to dark-only colours) */
+:root{--on-surface:#1a1c1e;--on-surface-variant:#43474e;--surface-container:#f1eff3;--outline-variant:#c4c6d0;--md-sys-color-on-surface:#1a1c1e;--md-sys-color-on-surface-variant:#43474e}
+html.dark{--on-surface:#dee3e8;--on-surface-variant:#bdc8d1;--surface-container:#1f262c;--outline-variant:#3e4850;--md-sys-color-on-surface:#dee3e8;--md-sys-color-on-surface-variant:#bdc8d1}
+
+/* Light mode: pastel -400/-500 utility text colours were made for dark backgrounds; darken them on light */
+html:not(.dark) .text-red-400,html:not(.dark) .text-red-500{color:#b91c1c}
+html:not(.dark) .text-green-400,html:not(.dark) .text-green-500{color:#15803d}
+html:not(.dark) .text-emerald-400,html:not(.dark) .text-emerald-500{color:#047857}
+html:not(.dark) .text-orange-400,html:not(.dark) .text-orange-500{color:#c2410c}
+html:not(.dark) .text-amber-400,html:not(.dark) .text-amber-500,html:not(.dark) .text-yellow-400,html:not(.dark) .text-yellow-500{color:#a16207}
+html:not(.dark) .text-purple-400,html:not(.dark) .text-violet-400{color:#6d28d9}
+html:not(.dark) .text-sky-300,html:not(.dark) .text-sky-400,html:not(.dark) .text-cyan-400{color:#0369a1}
+html:not(.dark) .stock-badge--ok,html:not(.dark) .product-kpi-card--green .product-kpi-icon,html:not(.dark) .product-kpi-card--green strong{color:#15803d}
+html:not(.dark) .stock-badge--low,html:not(.dark) .mini-pill--amber,html:not(.dark) .product-kpi-card--amber .product-kpi-icon,html:not(.dark) .product-kpi-card--amber strong{color:#a16207}
+html:not(.dark) .product-kpi-card--red .product-kpi-icon,html:not(.dark) .product-kpi-card--red strong{color:#b91c1c}
+html:not(.dark) .product-kpi-card--purple .product-kpi-icon,html:not(.dark) .product-kpi-card--purple strong{color:#6d28d9}
+html:not(.dark) .product-kpi-card--violet .product-kpi-icon,html:not(.dark) .product-kpi-card--violet strong{color:#6d28d9}
+html:not(.dark) .tech-insight-pill{color:#0e6f8c}
+html:not(.dark) .text-sky-300,html:not(.dark) .text-sky-200{color:#0369a1}
+html:not(.dark) .text-on-surface-variant\/50{color:rgb(var(--color-on-surface-variant)/.8)}
+html:not(.dark) .text-secondary{color:#35578a}

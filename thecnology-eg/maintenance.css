@@ -39,3 +39,17 @@
 @media(prefers-reduced-motion:reduce){.tech-maint-page .tech-maint-service-option{transition:none}.tech-maint-page .tech-maint-service-option:hover{transform:none}}
 
 .tech-maint-hero.tech-maint-hero--no-visual{grid-template-columns:1fr}.tech-maint-hero--no-visual .tech-maint-hero-content{max-width:850px;margin:0 auto;text-align:center}.tech-maint-hero--no-visual .tech-maint-hero-actions,.tech-maint-hero--no-visual .tech-maint-highlights{justify-content:center}
+
+/* Contrast fixes (full UI audit): readable small text in light and dark */
+.tech-maint-kicker{color:#066aa0}.tech-maint-kicker span{color:#0c8a70}
+.tech-maint-highlights{color:#1b6b56}
+.tech-maint-section-heading>span,.tech-maint-step,.tech-maint-side-header>span{color:#00659f}
+.tech-maint-type-grid small,.tech-maint-float small,.tech-maint-panel-top p,.tech-maint-side-header p{color:#566780}
+.tech-maint-hero p,.tech-maint-section-heading p{color:#4f5f76}
+.tech-maint-form label span{color:#66768b}
+.dark .tech-maint-highlights{color:#5fd8b5}
+.dark .tech-maint-section-heading>span,.dark .tech-maint-step,.dark .tech-maint-side-header>span{color:#7fd0ff}
+.dark .tech-maint-type-grid small,.dark .tech-maint-float small,.dark .tech-maint-panel-top p,.dark .tech-maint-side-header p,.dark .tech-maint-service-option small,.dark .tech-maint-form label span,.dark .tech-maint-side-note ol{color:#b7c7dc}
+.dark .tech-maint-form label b{color:#ff8fa0}
+.dark .tech-maint-hero p,.dark .tech-maint-section-heading p{color:#b4c4da}
+.dark .tech-maint-footer span{color:#a9bad0}
