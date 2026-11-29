@@ -19,9 +19,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js" defer></script>
+    <script src="/vendor/papaparse/papaparse.min.js" defer></script>
 
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" media="print" onload="this.media='all'">
+    <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css" media="print" onload="this.media='all'">
     <!-- Load Non-Essential Icons Asynchronously -->
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <!-- Main font blocking to prevent FOUT -->
@@ -537,6 +537,10 @@
                         <div>
                             <label class="block text-on-surface-variant text-sm font-semibold mb-1">كلمة المرور الجديدة</label>
                             <input type="password" id="newPassword" placeholder="اترك فارغاً إذا لا تريد التغيير" class="w-full bg-surface-container border border-outline-variant rounded py-2 px-3 text-on-surface focus:outline-none focus:border-primary text-sm">
+                        </div>
+                        <div>
+                            <label class="block text-on-surface-variant text-sm font-semibold mb-1">كلمة المرور الحالية <span class="text-xs font-normal">(مطلوبة عند تغيير كلمة المرور — 10 أحرف على الأقل للجديدة)</span></label>
+                            <input type="password" id="currentPassword" autocomplete="current-password" placeholder="أدخل كلمة المرور الحالية" class="w-full bg-surface-container border border-outline-variant rounded py-2 px-3 text-on-surface focus:outline-none focus:border-primary text-sm">
                         </div>
                         <hr class="border-outline-variant/30 my-2">
                         <div>
@@ -1128,22 +1132,6 @@
                             <code class="text-sm text-on-surface-variant break-all select-all font-mono" dir="ltr">https://technology-store-eg.vercel.app/api/pos/orders</code>
                         </div>
                     </div>
-                </div>
-
-                <!-- Emergency Cleanup -->
-                <div class="glass-panel rounded-2xl p-6 border border-red-500/30 bg-red-500/5 flex flex-col relative overflow-hidden">
-                    <div class="absolute top-0 right-0 w-32 h-32 bg-red-500/10 rounded-full blur-3xl -mr-10 -mt-10 pointer-events-none"></div>
-                    <div class="flex items-center gap-3 mb-4">
-                        <span class="material-symbols-outlined text-red-500 text-[24px]">delete_forever</span>
-                        <h3 class="text-xl font-bold text-on-surface">تنظيف قاعدة البيانات (طوارئ)</h3>
-                    </div>
-                    <p class="text-on-surface-variant text-sm mb-4 flex-1">
-                        استخدم هذا الزر لمسح المنتجات الوهمية (بدون صور أو بدون أقسام) التي أضافها برنامج الـ POS بالخطأ. 
-                        <strong>تحذير:</strong> هذا سيحذف أي منتج حقيقي لا يحتوي على صورة أيضاً.
-                    </p>
-                    <button onclick="runEmergencyClean()" id="emergencyCleanBtn" class="w-full bg-red-500 text-white hover:bg-red-600 font-bold py-3 px-4 rounded-xl transition-colors shadow-lg shadow-red-500/20 flex items-center justify-center gap-2">
-                        <span class="material-symbols-outlined text-[20px]">warning</span> بدء تنظيف المنتجات الوهمية
-                    </button>
                 </div>
             </div>
         </div>

@@ -23,9 +23,8 @@ const RUNTIME_VERCEL_ORIGINS = [process.env.VERCEL_URL, process.env.VERCEL_PROJE
 const ALLOWED_ORIGINS = new Set([...DEFAULT_ALLOWED_ORIGINS, ...EXTRA_ALLOWED_ORIGINS, ...RUNTIME_VERCEL_ORIGINS]);
 function isAllowedOrigin(origin) {
   if (!origin) return true;
-  if (ALLOWED_ORIGINS.has(origin)) return true;
-  try { const u = new URL(origin); return u.hostname === 'technology-store-eg.vercel.app' || u.hostname.endsWith('.technology-store-eg.vercel.app'); }
-  catch (_) { return false; }
+  // R5: explicit allow-list only (no wildcard subdomains). Add more with the CORS_ORIGINS env var (comma separated).
+  return ALLOWED_ORIGINS.has(origin);
 }
 app.use(cors({
   origin(origin, cb) { cb(null, isAllowedOrigin(origin)); },
@@ -39,25 +38,78 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(self)');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
   if (req.path.startsWith('/api/admin') || req.path === '/api/analytics' || req.path.startsWith('/api/analytics/visitors') || req.path.startsWith('/api/analytics/sessions')) res.setHeader('Cache-Control', 'no-store');
   next();
 });
+// R6: same Content-Security-Policy as vercel.json for every non-API response (SSR pages). Keep both in sync (tests check it).
+const CSP_ENFORCED = "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const CSP_REPORT_ONLY = "default-src 'self'; script-src 'self' 'sha256-ScVb72Sg6EBPa4qyujF5+vD3s3Kw2hs3DRh6W7LqCNI=' 'sha256-IDhfce09i+vddJDk0Q/NErmwCXCtfVZRXp+MxXmOomY=' 'sha256-mJDbouy0BJebtYjlPdgRZW96/MzcYeqJZmDPN0vbl/s=' 'sha256-lgV9J511rqD+HD9bHlobPAkjj+hq8+dbs0J6GParStA=' 'sha256-IUyHcdbhLk89sArj3+qYxOZapdSmd+j9Z3ThKGWRz5I=' 'sha256-wFOYgYzc5ohopEUJtwYhG71Vzgk+q4/dWvzdNhqU7cg=' https://connect.facebook.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: https:; font-src 'self' https://fonts.gstatic.com data:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; report-uri /api/csp-report";
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/')) { res.setHeader('Content-Security-Policy', CSP_ENFORCED); res.setHeader('Content-Security-Policy-Report-Only', CSP_REPORT_ONLY); }
+  next();
+});
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-const rateBuckets = new Map();
+// ---------------------------------------------------------------------------------------------
+// H3: rate limiting with a SHARED store (works across serverless instances / cold starts).
+//   1) Upstash Redis REST when UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN are set
+//   2) otherwise a MongoDB collection (`ratelimits`) with a TTL index and an atomic upsert.
+// ---------------------------------------------------------------------------------------------
+const UPSTASH_URL = String(process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || '';
+let rateLimitIndexReady = null;
+async function upstashPipeline(commands) {
+  const r = await fetch(`${UPSTASH_URL}/pipeline`, { method: 'POST', headers: { Authorization: `Bearer ${UPSTASH_TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(commands) });
+  if (!r.ok) throw new Error(`upstash ${r.status}`);
+  return r.json();
+}
+async function rateLimitHit(rawKey, windowMs) {
+  const key = String(rawKey).slice(0, 220);
+  if (UPSTASH_URL && UPSTASH_TOKEN) {
+    const out = await upstashPipeline([['INCR', `rl:${key}`], ['PEXPIRE', `rl:${key}`, String(windowMs), 'NX'], ['PTTL', `rl:${key}`]]);
+    return { count: Number(out[0]?.result || 0), resetMs: Math.max(0, Number(out[2]?.result || windowMs)) };
+  }
+  await ensureDBConnection();
+  const col = mongoose.connection.collection('ratelimits');
+  if (!rateLimitIndexReady) rateLimitIndexReady = col.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }).catch(() => null);
+  await rateLimitIndexReady;
+  const now = new Date(); const fresh = new Date(now.getTime() + windowMs);
+  const live = { $gt: [{ $ifNull: ['$expiresAt', new Date(0)] }, now] };
+  const pipeline = [{ $set: { count: { $cond: [live, { $add: [{ $ifNull: ['$count', 0] }, 1] }, 1] }, expiresAt: { $cond: [live, '$expiresAt', fresh] } } }];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await col.findOneAndUpdate({ _id: key }, pipeline, { upsert: true, returnDocument: 'after' });
+      const doc = (r && r.value !== undefined) ? r.value : r;
+      return { count: Number(doc.count), resetMs: Math.max(0, new Date(doc.expiresAt).getTime() - now.getTime()) };
+    } catch (err) {
+      if (err && err.code === 11000 && attempt < 2) continue;      // two first-ever hits racing on the upsert
+      throw err;
+    }
+  }
+}
+async function rateLimitPeek(rawKey) {
+  const key = String(rawKey).slice(0, 220);
+  if (UPSTASH_URL && UPSTASH_TOKEN) { const out = await upstashPipeline([['GET', `rl:${key}`]]); return Number(out[0]?.result || 0); }
+  await ensureDBConnection();
+  const doc = await mongoose.connection.collection('ratelimits').findOne({ _id: key });
+  return doc && new Date(doc.expiresAt) > new Date() ? Number(doc.count || 0) : 0;
+}
 function createRateLimiter({ windowMs = 60000, max = 60, keyPrefix = 'generic' } = {}) {
-  return (req, res, next) => {
-    const rawIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
-    const key = `${keyPrefix}:${rawIp}`; const now = Date.now();
-    let bucket = rateBuckets.get(key);
-    if (!bucket || bucket.resetAt <= now) bucket = { count: 0, resetAt: now + windowMs };
-    bucket.count += 1; rateBuckets.set(key, bucket);
+  return async (req, res, next) => {
+    let hit;
+    try { hit = await rateLimitHit(`${keyPrefix}:${getClientIp(req) || 'unknown'}`, windowMs); }
+    catch (err) { console.error('rate-limit store error:', err && err.message); return next(); }   // fail open: never take the shop down because of the limiter
     res.setHeader('X-RateLimit-Limit', String(max));
-    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, max - bucket.count)));
-    if (bucket.count > max) return res.status(429).json({ message: 'طلبات كثيرة جداً، حاول مرة أخرى بعد قليل.' });
-    if (rateBuckets.size > 5000 && Math.random() < 0.02) for (const [k,v] of rateBuckets) if (v.resetAt <= now) rateBuckets.delete(k);
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, max - hit.count)));
+    if (hit.count > max) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(hit.resetMs / 1000))));
+      return res.status(429).json({ message: 'طلبات كثيرة جداً، حاول مرة أخرى بعد قليل.' });
+    }
     next();
   };
 }
@@ -68,18 +120,56 @@ const loginLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyPref
 app.use(fileUpload({
   useTempFiles: true,
   tempFileDir: '/tmp/', // مهم جداً لبيئات الـ Serverless مثل Vercel
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: 10 * 1024 * 1024, files: 12 },
   abortOnLimit: true
 }));
+// R4: temp upload files never outlive the request.
+app.use((req, res, next) => {
+  const cleanup = () => {
+    try {
+      for (const f of normalizeUploadedFiles(Object.values(req.files || {}).flat())) {
+        if (f && f.tempFilePath) fs.unlink(f.tempFilePath, () => {});
+      }
+    } catch (_) {}
+  };
+  res.on('finish', cleanup); res.on('close', cleanup);
+  next();
+});
+
+// M1: strip Mongo operator keys ('$...') and dotted keys from req.body / req.query (express-mongo-sanitize equivalent).
+// Mutates in place so it also works with Express versions where req.query is read-only to assignment.
+// POS routes are exempt: they are authenticated by the POS key and their payload shape is owned by the POS program.
+function stripMongoKeys(value, depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 12) return;
+  if (Array.isArray(value)) { value.forEach(v => stripMongoKeys(v, depth + 1)); return; }
+  for (const key of Object.keys(value)) {
+    if (key.startsWith('$') || key.includes('.')) { delete value[key]; continue; }
+    stripMongoKeys(value[key], depth + 1);
+  }
+}
+app.use((req, _res, next) => {
+  if (req.path.startsWith('/api/pos')) return next();
+  stripMongoKeys(req.body); stripMongoKeys(req.query);
+  next();
+});
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/webp', 'image/jpeg', 'image/png']);
 function normalizeUploadedFiles(fileOrFiles) {
   if (!fileOrFiles) return [];
   return Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];
 }
+const MAX_UPLOAD_FILES = 10;
+const ALLOWED_IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 function validateImageFiles(fileOrFiles) {
   const files = normalizeUploadedFiles(fileOrFiles);
+  if (files.length > MAX_UPLOAD_FILES) { const err = new Error(`الحد الأقصى ${MAX_UPLOAD_FILES} صور في الطلب الواحد`); err.statusCode = 400; throw err; }
   for (const file of files) {
+    // R4: the extension must match the allowed formats too (MIME type and magic bytes are checked below).
+    if (!file || !ALLOWED_IMAGE_EXTENSIONS.has(path.extname(String(file.name || '')).toLowerCase())) {
+      const err = new Error('امتداد الصورة غير مدعوم. الصيغ المسموحة: WEBP, JPG, PNG');
+      err.statusCode = 400;
+      throw err;
+    }
     if (!file || !ALLOWED_IMAGE_MIME_TYPES.has(String(file.mimetype || '').toLowerCase())) {
       const err = new Error('نوع الصورة غير مدعوم. الصيغ المسموحة: WEBP, JPG, PNG');
       err.statusCode = 400;
@@ -149,6 +239,8 @@ const adminUserSchema = new mongoose.Schema({
   totpPendingSecret: { type: String, default: '' },
   failedLoginCount: { type: Number, default: 0 },
   lockedUntil: { type: Date, default: null },
+  totpFailedCount: { type: Number, default: 0 },
+  totpLockedUntil: { type: Date, default: null },
   lastLoginAt: { type: Date, default: null },
   createdAt: { type: Date, default: Date.now }
 });
@@ -167,6 +259,16 @@ const adminSessionSchema = new mongoose.Schema({
 });
 const AdminSession = mongoose.model('AdminSession', adminSessionSchema);
 
+// Single-use ticket behind the short-lived token that is issued after the password step.
+// The token can ONLY be redeemed once at /api/admin/login/2fa (C1).
+const mfaTicketSchema = new mongoose.Schema({
+  nonce: { type: String, required: true, unique: true, index: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: 'AdminUser', required: true },
+  usedAt: { type: Date, default: null },
+  expiresAt: { type: Date, required: true, index: { expires: 0 } }
+});
+const MfaTicket = mongoose.model('MfaTicket', mfaTicketSchema);
+
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
@@ -176,7 +278,7 @@ function hashPassword(password) {
 function verifyPassword(storedPassword, suppliedPassword) {
   const stored = String(storedPassword || '');
   const supplied = String(suppliedPassword || '');
-  if (!stored.startsWith('scrypt$')) return stored === supplied; // legacy migration path
+  if (!stored.startsWith('scrypt$')) return false; // R2: legacy plain-text comparison removed (all passwords are migrated at startup)
   const parts = stored.split('$');
   if (parts.length !== 3) return false;
   const [, salt, expectedHex] = parts;
@@ -189,22 +291,52 @@ function verifyPassword(storedPassword, suppliedPassword) {
   }
 }
 
+// R1: environment validation. Only variable NAMES are ever logged, never values.
+const WEAK_SECRET_VALUES = new Set(['secret', 'jwt_secret', 'jwtsecret', 'changeme', 'change-me', 'change_me', 'your-secret', 'your_secret', 'your-secret-key', 'supersecret', 'password', 'admin', 'default', 'test', '123456']);
+function isWeakSecret(value, minLength = 32) {
+  const v = String(value || '').trim();
+  return v.length < minLength || WEAK_SECRET_VALUES.has(v.toLowerCase()) || /^(.)\1+$/.test(v);
+}
 function getJwtSecret() {
   const secret = String(process.env.JWT_SECRET || '').trim();
   if (!secret) throw new Error('JWT_SECRET غير مضبوط في إعدادات السيرفر');
+  // Weak secrets make admin tokens forgeable: refuse to issue or accept any admin token.
+  if (isWeakSecret(secret)) throw new Error('JWT_SECRET ضعيف: يجب ألا يقل عن 32 حرفاً وألا يكون قيمة افتراضية');
   return secret;
 }
+function validateEnvironment() {
+  const problems = [];
+  if (isWeakSecret(process.env.JWT_SECRET)) problems.push('JWT_SECRET (missing/weak: need >= 32 random characters) -> admin routes are DISABLED until fixed');
+  if (process.env.POS_API_KEY && isWeakSecret(process.env.POS_API_KEY)) problems.push('POS_API_KEY (weak: need >= 32 random characters)');
+  if (!String(process.env.CRON_SECRET || '').trim()) problems.push('CRON_SECRET (not set: /api/cron/backup is disabled)');
+  else if (isWeakSecret(process.env.CRON_SECRET, 24)) problems.push('CRON_SECRET (weak: need >= 24 random characters)');
+  if (!process.env.MONGODB_URI) problems.push('MONGODB_URI (not set)');
+  problems.forEach(p => console.warn(`⚠️ ENV CHECK: ${p}`));
+  return problems;
+}
+validateEnvironment();
 
+const ADMIN_TOKEN_TTL_SECONDS = 8 * 60 * 60;      // M8: 8 hours
+const ADMIN_IDLE_TIMEOUT_MS = 60 * 60 * 1000;     // M8: 60 minutes idle
 function issueAdminToken(user, jti = '') {
   return jwt.sign(
     { sub: user._id.toString(), username: user.username, ...(jti ? { jti } : {}) },
     getJwtSecret(),
-    { expiresIn: '12h' }
+    { expiresIn: ADMIN_TOKEN_TTL_SECONDS }
   );
 }
 
+// H3: Vercel's own header first, then the LAST hop of x-forwarded-for (the one appended by the nearest trusted proxy,
+// the first hops are client-controlled), then the socket address.
 function getClientIp(req) {
-  return String(req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.socket?.remoteAddress || '').split(',')[0].trim().slice(0, 120);
+  const vercel = req.headers['x-vercel-forwarded-for'];
+  if (typeof vercel === 'string' && vercel.trim()) return vercel.split(',')[0].trim().slice(0, 120);
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    const hops = xff.split(',').map(x => x.trim()).filter(Boolean);
+    if (hops.length) return hops[hops.length - 1].slice(0, 120);
+  }
+  return String(req.socket?.remoteAddress || 'unknown').slice(0, 120);
 }
 function describeAdminDevice(req) {
   const ua = String(req.headers['user-agent'] || '').slice(0, 500);
@@ -215,7 +347,13 @@ function describeAdminDevice(req) {
 async function createAdminSession(user, req) {
   const jti = crypto.randomBytes(24).toString('hex');
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + 12 * 60 * 60 * 1000);
+  const expiresAt = new Date(now.getTime() + ADMIN_TOKEN_TTL_SECONDS * 1000);
+  try {   // P5: alert the owner when a known account signs in from an IP + browser combination it never used before
+    const ip = getClientIp(req), ua = String(req.headers['user-agent'] || '').slice(0, 500);
+    const hadSessions = await AdminSession.exists({ userId: user._id });
+    const knownDevice = hadSessions && await AdminSession.exists({ userId: user._id, ip, userAgent: ua });
+    if (hadSessions && !knownDevice) sendSecurityAlert('دخول من جهاز أو IP جديد', `المستخدم ${user.username} من ${describeAdminDevice(req)} - ${ip}`);
+  } catch (_) {}
   await AdminSession.create({ jti, userId: user._id, ip: getClientIp(req), userAgent: String(req.headers['user-agent'] || '').slice(0, 500), deviceLabel: describeAdminDevice(req), createdAt: now, lastSeenAt: now, expiresAt });
   return { jti, token: issueAdminToken(user, jti), expiresAt };
 }
@@ -245,24 +383,45 @@ function verifyTotp(secret, code) {
   return false;
 }
 
+// R3: 2FA is mandatory for owners, user managers and backup managers. Until they enable it, their session only works for
+// the 2FA setup/enable endpoints, /me, session list and logout. Emergency switch: ADMIN_2FA_ENFORCE=off.
+const MFA_REQUIRED_PERMISSIONS = ['all', 'manage_users', 'manage_backup'];
+const MFA_SETUP_ALLOWED_PATHS = new Set(['/api/admin/me', '/api/admin/logout', '/api/admin/security/2fa/setup', '/api/admin/security/2fa/enable', '/api/admin/security/sessions']);
+function mfaSetupRequired(user) {
+  if (String(process.env.ADMIN_2FA_ENFORCE || '').toLowerCase() === 'off') return false;
+  return !user.totpEnabled && permsOf(user).some(p => MFA_REQUIRED_PERMISSIONS.includes(p));
+}
+
+// Shared by requireAdminAuth and optionalAdminAuth (C1 + H1).
+// Accepts ONLY full session tokens: no `purpose` claim, a `jti` that maps to a live AdminSession.
+async function authenticateAdminToken(req) {
+  const authHeader = String(req.headers.authorization || '');
+  if (!authHeader.startsWith('Bearer ')) return { error: 'missing' };
+  const token = authHeader.slice(7).trim();
+  let payload;
+  try { payload = jwt.verify(token, getJwtSecret()); } catch (_) { return { error: 'invalid' }; }
+  if (!payload || payload.purpose || !payload.jti || typeof payload.jti !== 'string' || !payload.sub) return { error: 'invalid' };
+  const user = await AdminUser.findById(payload.sub).select('-password -totpSecret -totpPendingSecret');
+  if (!user) return { error: 'invalid' };
+  const session = await AdminSession.findOne({ jti: payload.jti, userId: user._id });
+  if (!session || session.revokedAt || session.expiresAt <= new Date()) return { error: 'revoked' };
+  const lastSeen = session.lastSeenAt ? new Date(session.lastSeenAt).getTime() : 0;
+  if (!lastSeen || Date.now() - lastSeen > ADMIN_IDLE_TIMEOUT_MS) return { error: 'idle' };
+  if (Date.now() - lastSeen > 5 * 60 * 1000) await AdminSession.updateOne({ _id: session._id }, { $set: { lastSeenAt: new Date() } }).catch(() => null);
+  return { user, session, payload };
+}
+
 async function requireAdminAuth(req, res, next) {
   try {
-    const authHeader = String(req.headers.authorization || '');
-    if (!authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ message: 'يرجى تسجيل الدخول أولاً' });
+    const auth = await authenticateAdminToken(req);
+    if (auth.error === 'missing') return res.status(401).json({ message: 'يرجى تسجيل الدخول أولاً' });
+    if (auth.error) return res.status(401).json({ message: auth.error === 'invalid' ? 'انتهت أو لم تعد جلسة الإدارة صالحة' : 'تم إنهاء جلسة الإدارة' });
+    req.adminSession = auth.session;
+    req.adminUser = auth.user;
+    req.adminJwt = auth.payload;
+    if (mfaSetupRequired(auth.user) && !MFA_SETUP_ALLOWED_PATHS.has(String(req.originalUrl || '').split('?')[0])) {
+      return res.status(403).json({ message: 'يجب تفعيل التحقق بخطوتين (2FA) أولاً من صفحة النظام قبل استخدام لوحة الإدارة', code: 'MFA_SETUP_REQUIRED' });
     }
-    const token = authHeader.slice(7).trim();
-    const payload = jwt.verify(token, getJwtSecret());
-    const user = await AdminUser.findById(payload.sub).select('-password -totpSecret -totpPendingSecret');
-    if (!user) return res.status(401).json({ message: 'جلسة غير صالحة' });
-    if (payload.jti) {
-      const session = await AdminSession.findOne({ jti: payload.jti, userId: user._id });
-      if (!session || session.revokedAt || session.expiresAt <= new Date()) return res.status(401).json({ message: 'تم إنهاء جلسة الإدارة' });
-      if (!session.lastSeenAt || Date.now() - new Date(session.lastSeenAt).getTime() > 5 * 60 * 1000) AdminSession.updateOne({ _id: session._id }, { $set: { lastSeenAt: new Date() } }).catch(() => null);
-      req.adminSession = session;
-    }
-    req.adminUser = user;
-    req.adminJwt = payload;
     next();
   } catch (err) {
     return res.status(401).json({ message: 'انتهت أو لم تعد جلسة الإدارة صالحة' });
@@ -271,22 +430,26 @@ async function requireAdminAuth(req, res, next) {
 
 async function optionalAdminAuth(req, _res, next) {
   try {
-    const authHeader = String(req.headers.authorization || '');
-    if (authHeader.startsWith('Bearer ')) {
-      const payload = jwt.verify(authHeader.slice(7).trim(), getJwtSecret());
-      req.adminUser = await AdminUser.findById(payload.sub).select('-password');
-    }
+    const auth = await authenticateAdminToken(req);
+    req.adminUser = auth.error ? null : auth.user;
+    if (!auth.error) { req.adminSession = auth.session; req.adminJwt = auth.payload; }
   } catch (_) {
     req.adminUser = null;
   }
   next();
 }
 
+// M8: permission denials are written to the activity log (who, what, from where).
+function denyPermission(req, res) {
+  logActivity('رفض صلاحية', `${req.method} ${String(req.originalUrl || req.path).split('?')[0].slice(0, 120)} — IP ${getClientIp(req)}`, req.adminUser?.username || 'غير معروف');
+  return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء' });
+}
+
 function requirePermission(permission) {
   return (req, res, next) => {
     const permissions = Array.isArray(req.adminUser?.permissions) ? req.adminUser.permissions : [];
     if (permissions.includes('all') || permissions.includes(permission)) return next();
-    return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء' });
+    return denyPermission(req, res);
   };
 }
 
@@ -294,7 +457,7 @@ function requireAnyPermission(...wanted) {
   return (req, res, next) => {
     const permissions = Array.isArray(req.adminUser?.permissions) ? req.adminUser.permissions : [];
     if (permissions.includes('all') || wanted.some(p => permissions.includes(p))) return next();
-    return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء' });
+    return denyPermission(req, res);
   };
 }
 
@@ -303,7 +466,7 @@ function requireSelfOrPermission(permission) {
     const isSelf = req.adminUser && String(req.adminUser._id) === String(req.params.id);
     const permissions = Array.isArray(req.adminUser?.permissions) ? req.adminUser.permissions : [];
     if (isSelf || permissions.includes('all') || permissions.includes(permission)) return next();
-    return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء' });
+    return denyPermission(req, res);
   };
 }
 
@@ -323,7 +486,40 @@ function normalizePermissions(value) {
 const ADMIN_ROLE_LABELS = { owner: 'المالك', manager: 'مدير', orders: 'الطلبات', warehouse: 'المخزون', marketing: 'التسويق', support: 'خدمة العملاء', custom: 'مخصص' };
 function normalizeRoleKey(value) { const key = String(value || 'custom').toLowerCase(); return Object.prototype.hasOwnProperty.call(ADMIN_ROLE_LABELS, key) ? key : 'custom'; }
 
+// C2 helpers
+const MIN_ADMIN_PASSWORD_LENGTH = 10;
+const permsOf = u => (Array.isArray(u?.permissions) ? u.permissions : []);
+const hasAllPermission = u => permsOf(u).includes('all');
+function isValidAdminUsername(value) {
+  const v = String(value || '').trim();
+  return v.length >= 2 && v.length <= 64 && !/[\u0000-\u001f<>"'`\\]/.test(v);
+}
+async function revokeAdminSessions(userId, exceptJti = '') {
+  const filter = { userId, revokedAt: null };
+  if (exceptJti) filter.jti = { $ne: exceptJti };
+  await AdminSession.updateMany(filter, { $set: { revokedAt: new Date() } });
+}
+// Only a full admin may hand out permissions it does not hold itself ('all' included).
+function cannotGrant(actor, wantedPermissions) {
+  if (hasAllPermission(actor)) return false;
+  const mine = new Set(permsOf(actor));
+  return wantedPermissions.some(p => p === 'all' || !mine.has(p));
+}
+
+// R2: hash any password that is still stored in the old plain-text format. Runs once per cold start, right after connecting.
+async function migrateLegacyPasswords() {
+  try {
+    const legacy = await AdminUser.find({ password: { $not: /^scrypt\$/ } }).select('+password');
+    for (const u of legacy) {
+      if (!u.password) continue;
+      u.password = hashPassword(u.password);
+      await u.save();
+      console.log('🔐 migrated a legacy password hash for an admin account');
+    }
+  } catch (err) { console.error('Legacy password migration error:', err); }
+}
 async function initDefaultAdmin() {
+  await migrateLegacyPasswords();
   try {
     const count = await AdminUser.countDocuments();
     if (count === 0) {
@@ -331,6 +527,10 @@ async function initDefaultAdmin() {
       const password = String(process.env.ADMIN_PASSWORD || '');
       if (!username || !password) {
         console.warn('⚠️ لم يتم إنشاء مدير افتراضي: اضبط ADMIN_USERNAME و ADMIN_PASSWORD في متغيرات البيئة.');
+        return;
+      }
+      if (password.length < 12) {   // R2
+        console.warn('⚠️ لم يتم إنشاء مدير افتراضي: ADMIN_PASSWORD يجب ألا يقل عن 12 حرفاً.');
         return;
       }
       const admin = new AdminUser({
@@ -804,6 +1004,16 @@ function maintenancePriceLabel(service) {
 // Product quantities are read-only on the website and are supplied by Technology POS sync.
 
 // دالة مساعدة لتسجيل حدث
+// P5/H4: owner alerts through ALERT_WEBHOOK_URL (Slack/Discord/Telegram-bridge style {text} JSON). Never blocks or throws.
+function sendSecurityAlert(event, details = '') {
+  try {
+    const url = process.env.ALERT_WEBHOOK_URL;
+    const text = `🔐 [${event}] ${String(details).slice(0, 500)}`;
+    console.warn('SECURITY ALERT:', event);
+    if (!url) return;
+    fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, content: text }), signal: AbortSignal.timeout ? AbortSignal.timeout(4000) : undefined }).catch(() => {});
+  } catch (_) {}
+}
 async function logActivity(action, details, user = 'نظام') {
   try {
     const log = new ActivityLog({ action, details, user });
@@ -1015,8 +1225,37 @@ function normalizeStringList(value, maxItems = 20) {
 }
 function escapeRegexLiteral(value = '') { return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
+// M3: only errors that were thrown on purpose for the user (statusCode < 500) may show their message; anything else is generic.
+function safeMsg(err, fallback) { return err && err.statusCode && err.statusCode < 500 && err.message ? err.message : fallback; }
+function posReason(err) { return err && ['ValidationError', 'CastError', 'MongoServerError', 'MongoError', 'MongooseError'].includes(err.name) ? 'فشل حفظ الصنف' : String((err && err.message) || 'فشل').slice(0, 300); }
 function sanitizePlainText(value, maxLength = 500) {
   return String(value || '').replace(/[<>]/g, '').trim().slice(0, maxLength);
+}
+
+// C5 helpers: strict input shaping for public analytics endpoints.
+function safeToken(value, max = 80) { return String(value || '').replace(/[^A-Za-z0-9 _.:/\-]/g, '').trim().slice(0, max); }
+function sanitizeMetadata(value) {
+  const out = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [k, v] of Object.entries(value).slice(0, 20)) {
+    if (!/^[A-Za-z0-9_]{1,40}$/.test(k)) continue;          // also rejects '$' and '.' in keys
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'string') out[k] = sanitizePlainText(v, 200);
+  }
+  return out;
+}
+const MAX_ANALYTICS_KEYS = 2000;
+const ANALYTICS_PRODUCT_TYPES = new Set(['views', 'cart_adds', 'whatsapp_orders']);
+function cleanVisitorBody(b) {
+  return {
+    ...b,
+    referrer: sanitizePlainText(b.referrer, 1000), landingPage: sanitizePlainText(b.landingPage || b.page || '/', 500), page: sanitizePlainText(b.page || b.landingPage || '/', 500),
+    utmSource: safeToken(b.utmSource, 80), utmMedium: safeToken(b.utmMedium, 80), utmCampaign: safeToken(b.utmCampaign, 120),
+    utmContent: safeToken(b.utmContent, 120), utmTerm: safeToken(b.utmTerm, 120), shareSource: safeToken(b.shareSource, 50),
+    device: sanitizePlainText(b.device, 140), deviceType: sanitizePlainText(b.deviceType, 40), browser: sanitizePlainText(b.browser, 60), os: sanitizePlainText(b.os, 60),
+    language: sanitizePlainText(b.language, 30), screen: sanitizePlainText(b.screen, 40), timezone: sanitizePlainText(b.timezone, 80), location: sanitizePlainText(b.location, 120)
+  };
 }
 
 function normalizeVariants(value) {
@@ -1162,7 +1401,12 @@ function slugifyProductTitle(title = '') {
   return slug || 'product';
 }
 function escapeHtmlAttr(value = '') {
-  return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(value).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+// M4: JSON that is embedded inside a <script> block. '<', '>', '&' and the JS line separators are written as \uXXXX
+// escapes, so a value such as "</script><img onerror=...>" can never close the block (the JSON stays valid).
+function jsonForHtml(value) {
+  return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 async function resolveSharedProduct(slugOrLegacyCode = '', ref = '') {
   await ensureDBConnection();
@@ -1221,13 +1465,13 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
           if (image.startsWith('/')) image = `https://${req.get('host')}${image}`;
           else if (!image.startsWith('http')) image = `https://${req.get('host')}/${image}`;
           const canonicalUrl = `https://${req.get('host')}${req.path}`;
-          html = html.replace(/<title>.*?<\/title>/, `<title>${safeTitle}</title>`);
-          html = html.replace(/<meta name="description" content=".*?">/, `<meta name="description" content="${safeDescription}">`);
-          html = html.replace(/<meta property="og:title" content=".*?">/, `<meta property="og:title" content="${safeTitle}">`);
-          html = html.replace(/<meta property="og:description" content=".*?">/, `<meta property="og:description" content="${safeDescription}">`);
-          html = html.replace(/<meta property="og:image" content=".*?">/, `<meta property="og:image" content="${escapeHtmlAttr(image)}">`);
-          if (/<meta property="og:url"/.test(html)) html = html.replace(/<meta property="og:url" content=".*?">/, `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`);
-          else html = html.replace('</head>', `    <meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">\n</head>`);
+          html = html.replace(/<title>.*?<\/title>/, () => `<title>${safeTitle}</title>`);
+          html = html.replace(/<meta name="description" content=".*?">/, () => `<meta name="description" content="${safeDescription}">`);
+          html = html.replace(/<meta property="og:title" content=".*?">/, () => `<meta property="og:title" content="${safeTitle}">`);
+          html = html.replace(/<meta property="og:description" content=".*?">/, () => `<meta property="og:description" content="${safeDescription}">`);
+          html = html.replace(/<meta property="og:image" content=".*?">/, () => `<meta property="og:image" content="${escapeHtmlAttr(image)}">`);
+          if (/<meta property="og:url"/.test(html)) html = html.replace(/<meta property="og:url" content=".*?">/, () => `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`);
+          else html = html.replace('</head>', () => `    <meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">\n</head>`);
           const schemaProduct = {
             '@context': 'https://schema.org', '@type': 'Product', name: product.title,
             image: [image, ...(product.additionalImages || []).map(i => i.url).filter(Boolean)].slice(0, 5),
@@ -1241,9 +1485,9 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
             `    <meta name="twitter:title" content="${safeTitle}">\n` +
             `    <meta name="twitter:description" content="${safeDescription}">\n` +
             `    <meta name="twitter:image" content="${escapeHtmlAttr(image)}">\n` +
-            `    <script type="application/ld+json">${JSON.stringify(schemaProduct).replace(/</g, '\u003c')}</script>\n` +
-            `    <script>window.__SHARED_PRODUCT_ID__=${JSON.stringify(String(product._id))};window.__DIRECT_PRODUCT_MODE__=true;</script>\n`;
-          html = html.replace('</head>', extraHead + '</head>');
+            `    <script type="application/ld+json">${jsonForHtml(schemaProduct)}</script>\n` +
+            `    <script>window.__SHARED_PRODUCT_ID__=${jsonForHtml(String(product._id))};window.__DIRECT_PRODUCT_MODE__=true;</script>\n`;
+          html = html.replace('</head>', () => extraHead + '</head>');
         }
       } catch (e) { console.error('SSR OG Tags DB Error:', e.message); }
     } else if (!productId) {
@@ -1253,10 +1497,10 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
         topProducts.slice(0, 2).forEach(p => {
           if (p.image && !p.image.includes('placehold.co')) {
             const url = p.image.replace('/upload/', '/upload/w_220,h_220,c_fit,q_auto,f_auto/');
-            preloadTags += `<link rel="preload" as="image" href="${url}" fetchpriority="high">\n`;
+            preloadTags += `<link rel="preload" as="image" href="${escapeHtmlAttr(url)}" fetchpriority="high">\n`;
           }
         });
-        html = html.replace('</head>', `    ${preloadTags}</head>`);
+        html = html.replace('</head>', () => `    ${preloadTags}</head>`);
       }
     }
     res.send(html);
@@ -1265,7 +1509,7 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
     res.status(503).send('<html dir="rtl"><body><h2>عذراً، مشكلة في الخادم. يرجى التحديث.</h2><button onclick="location.reload()">تحديث</button></body></html>');
   }
 }
-app.get('/robots.txt', (req,res)=>{res.type('text/plain').send('User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/admin\nSitemap: https://technology-store-eg.vercel.app/sitemap.xml\n');});
+app.get('/robots.txt', (req,res)=>{res.type('text/plain').send('User-agent: *\nAllow: /\nSitemap: https://technology-store-eg.vercel.app/sitemap.xml\n');});
 app.get('/sitemap.xml', async(req,res)=>{try{const products=await Product.find({isHidden:{$ne:true}}).select('title sku updatedAt createdAt').sort({createdAt:-1}).limit(10000).lean();const base='https://technology-store-eg.vercel.app';const urls=[`${base}/`,`${base}/products`,`${base}/services`,`${base}/maintenance`,`${base}/privacy`,`${base}/shipping-policy`,`${base}/returns-policy`,`${base}/warranty`,`${base}/terms`].concat(products.map(x=>`${base}/p/${encodeURIComponent(slugifyProductTitle(x.title))}/${encodeURIComponent(x.sku||String(x._id))}`));const xml='<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+urls.map(u=>`<url><loc>${u.replace(/&/g,'&amp;')}</loc></url>`).join('')+'</urlset>';res.type('application/xml').send(xml);}catch(err){res.status(500).type('text/plain').send('sitemap unavailable');}});
 function renderPolicyPage(res,title,body){const logo='/logo.webp';res.type('html').send(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | Technology Store</title><style>body{margin:0;font-family:Cairo,Arial;background:#0f1519;color:#e8f1f7;line-height:1.9}.wrap{max-width:900px;margin:auto;padding:28px 18px 70px}.head{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #24333d;padding-bottom:18px}.head img{height:52px}.head a{color:#77c9ff;text-decoration:none}.card{margin-top:28px;background:#141d23;border:1px solid #263640;border-radius:18px;padding:26px}.card h1{font-size:28px;margin:0 0 14px;color:#77c9ff}.card h2{font-size:18px;margin-top:24px}.card p,.card li{color:#c8d4db}.back{display:inline-block;margin-top:20px;color:#77c9ff}</style></head><body><div class="wrap"><div class="head"><img src="${logo}" alt="Technology Store"><a href="/">العودة للمتجر</a></div><article class="card"><h1>${title}</h1>${body}</article></div></body></html>`);}
 app.get('/privacy',(req,res)=>renderPolicyPage(res,'سياسة الخصوصية','<p>نستخدم البيانات اللازمة لتشغيل المتجر وتنفيذ الطلبات وتحسين الأداء وقياس مصادر الزيارات. لا نبيع بيانات العملاء للمعلنين.</p><h2>البيانات المستخدمة</h2><p>بيانات الطلب، مصدر الزيارة، نوع الجهاز، ومعرّف زيارة تقني لأغراض التحليل والحماية.</p><h2>التواصل</h2><p>يتم استخدام بيانات الاتصال فقط لتنفيذ الطلبات وخدمة ما بعد البيع والتواصل الذي يطلبه العميل.</p>'));
@@ -1317,23 +1561,33 @@ app.get('/p/:slug/:ref?', async (req, res) => {
 
 // --- الـ API Routes الخاصة بمزامنة برنامج الكاشير (POS) ---
 
+const POS_FAIL_MAX = 30, POS_FAIL_WINDOW_MS = 10 * 60 * 1000;
+const sha256 = value => crypto.createHash('sha256').update(String(value)).digest();
 async function requirePosApiKey(req, res, next) {
   try {
     res.set('Cache-Control', 'no-store');
     await ensureDBConnection();
+    const failKey = `pos-fail:${getClientIp(req) || 'unknown'}`;
+    // H2: after too many wrong keys from one IP, stop answering with 401 and return 429 instead.
+    let fails = 0; try { fails = await rateLimitPeek(failKey); } catch (_) {}
+    if (fails >= POS_FAIL_MAX) return res.status(429).json({ message: 'طلبات كثيرة جداً، حاول مرة أخرى بعد قليل.' });
     const settings = await Settings.findOne().maxTimeMS(5000).lean();
     const configured = (settings && settings.posApiKey) ? String(settings.posApiKey).trim() : String(process.env.POS_API_KEY || '').trim();
-    const supplied = String(req.headers['x-pos-api-key'] || req.query['x-pos-api-key'] || "").trim();
+    // Header only (query strings end up in logs); arrays/objects are rejected.
+    const rawHeader = req.headers['x-pos-api-key'];
+    const supplied = typeof rawHeader === 'string' ? rawHeader.trim() : '';
 
     if (!configured) {
       return res.status(503).json({ message: "لم يتم إعداد مفتاح ربط الـ POS على السيرفر" });
     }
-    if (!supplied || supplied !== configured) {
+    if (!supplied || !crypto.timingSafeEqual(sha256(supplied), sha256(configured))) {
+      try { await rateLimitHit(failKey, POS_FAIL_WINDOW_MS); } catch (_) {}
       return res.status(401).json({ message: "غير صحيح POS مفتاح ربط الـ" });
     }
     next();
   } catch (err) {
-    return res.status(503).json({ message: "الخدمة غير متاحة حالياً بسبب الضغط، يرجى المحاولة لاحقاً", error: err.message });
+    console.error('requirePosApiKey', err);
+    return res.status(503).json({ message: "الخدمة غير متاحة حالياً بسبب الضغط، يرجى المحاولة لاحقاً" });
   }
 }
 
@@ -1352,7 +1606,7 @@ app.get('/api/pos/ping', requirePosApiKey, async (req, res) => {
       Order.countDocuments({ status: { $in: ['pending','received_by_pos'] }, $or: [{ posInvoiceId: '' }, { posInvoiceId: null }, { posInvoiceId: { $exists: false } }] })
     ]);
     res.set('Cache-Control', 'no-store').json({ ok: true, service: 'technology-store-pos-link', products, pendingOrders, syncVersion: POS_SYNC_VERSION, canCreateProducts: true, serverTime: new Date().toISOString() });
-  } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  } catch (err) { (console.error('[pos-error]', err), res.status(500).json({ ok: false, error: 'Internal server error' })); }
 });
 
 // Keep the legacy response shape for older POS builds.
@@ -1360,7 +1614,7 @@ app.get('/api/pos/products', requirePosApiKey, async (req, res) => {
   try {
     const products = await Product.find({}).select('sku posItemId price stockQuantity oldPrice barcode quantity is_on_offer offer_price -_id').lean();
     res.set('Cache-Control', 'no-store').json(products);
-  } catch (err) { res.status(503).json({ ok: false, error: err.message }); }
+  } catch (err) { (console.error('[pos-error]', err), res.status(503).json({ ok: false, error: 'Internal server error' })); }
 });
 
 // Authenticated complete state (including hidden/out-of-stock products).
@@ -1439,7 +1693,7 @@ const handlePosSync = async (req, res) => {
         // POS brand currently contains supplier data: never expose it as publicBrand.
         if (!current && !insert.title) throw new Error('اسم الصنف غير صالح');
         plans.push({ current, set, oldPrice, changed, insert, detail, category });
-      } catch (err) { failed++; details.push({ ...detail, action: 'failed', reason: err.message }); }
+      } catch (err) { failed++; details.push({ ...detail, action: 'failed', reason: posReason(err) }); }
     }
     async function apply(plan) {
       const { current, set, oldPrice, changed, insert, detail, category } = plan;
@@ -1456,7 +1710,7 @@ const handlePosSync = async (req, res) => {
         if (result.upsertedCount) { created++; details.push({ ...detail, action: 'created' }); }
         else if (result.matchedCount) { updated++; details.push({ ...detail, action: 'updated', fields: changed.length ? changed : ['price', 'stockQuantity'] }); }
         else throw new Error('المنتج لم يعد موجودًا أثناء المزامنة');
-      } catch (err) { failed++; details.push({ ...detail, action: 'failed', reason: err.code === 11000 ? 'تعارض كود أثناء الحفظ' : posText(err.message).slice(0, 300) }); }
+      } catch (err) { failed++; details.push({ ...detail, action: 'failed', reason: err.code === 11000 ? 'تعارض كود أثناء الحفظ' : posText(posReason(err)).slice(0, 300) }); }
     }
     // Bounded parallel writes to avoid hundreds of sequential round trips.
     for (let i = 0; i < plans.length; i += 5) await Promise.all(plans.slice(i, i + 5).map(apply));
@@ -1520,7 +1774,7 @@ app.get('/api/pos/orders', requirePosApiKey, async (req, res) => {
     });
 
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    (console.error('[pos-error]', err), res.status(500).json({ ok: false, error: 'Internal server error' }));
   }
 });
 
@@ -1608,7 +1862,7 @@ app.put('/api/pos/orders/:orderId/status', requirePosApiKey, async (req, res) =>
       invoiceCreatedAt: order.invoiceCreatedAt || null
     });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message });
+    (console.error('[pos-error]', err), res.status(500).json({ ok: false, error: 'Internal server error' }));
   }
 });
 
@@ -1641,7 +1895,7 @@ app.post('/api/pos/orders/:orderId/invoice', requirePosApiKey, async (req, res) 
     await order.save();
     res.json({ ok:true, orderId:order._id, orderNumber:order.orderNumber, status:order.status, paymentStatus:order.paymentStatus, posInvoiceId:order.posInvoiceId, invoiceCreatedAt:order.invoiceCreatedAt });
   } catch (err) {
-    res.status(500).json({ ok:false, error:err.message });
+    (console.error('[pos-error]', err), res.status(500).json({ ok: false, error: 'Internal server error' }));
   }
 });
 
@@ -1661,11 +1915,22 @@ app.post('/api/orders', orderLimiter, async (req, res) => {
     if (!safeName || !safePhone) return res.status(400).json({ success:false, message:'الاسم ورقم الهاتف مطلوبان' });
     if (!Array.isArray(items) || items.length === 0 || items.length > 100) return res.status(400).json({ success:false, message:'السلة غير صالحة' });
     let subtotal = 0; const orderItems = [];
+    const badCart = () => res.status(400).json({ success:false, message:'السلة غير صالحة' });
     for (const item of items) {
+      // M1: only plain, correctly typed identifiers may reach a Mongo filter (objects such as {"$ne":null} are rejected).
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return badCart();
+      const hasPid = item.productId !== undefined && item.productId !== null && item.productId !== '';
+      const hasSku = item.sku !== undefined && item.sku !== null && item.sku !== '';
+      const hasPos = item.posItemId !== undefined && item.posItemId !== null && item.posItemId !== '';
+      if (hasPid && (typeof item.productId !== 'string' || !/^[a-f0-9]{24}$/i.test(item.productId))) return badCart();
+      if (hasSku && (typeof item.sku !== 'string' || item.sku.length > 200)) return badCart();
+      let posItemId = null;
+      if (hasPos) { posItemId = typeof item.posItemId === 'number' || typeof item.posItemId === 'string' ? Number(item.posItemId) : NaN; if (!Number.isSafeInteger(posItemId) || posItemId <= 0) return badCart(); }
+      if (item.variant !== undefined && item.variant !== null && item.variant !== '' && typeof item.variant !== 'string' && !(typeof item.variant === 'object' && !Array.isArray(item.variant) && (item.variant.value === undefined || typeof item.variant.value === 'string'))) return badCart();
       let product = null;
-      if (item.productId) product = await Product.findById(item.productId);
-      else if (item.sku) product = await Product.findOne({ sku: item.sku });
-      else if (item.posItemId) product = await Product.findOne({ posItemId: item.posItemId });
+      if (hasPid) product = await Product.findById(item.productId);
+      else if (hasSku) product = await Product.findOne({ sku: item.sku });
+      else if (hasPos) product = await Product.findOne({ posItemId });
       if (!product || product.isHidden) return res.status(404).json({ success:false, message:`المنتج غير موجود: ${sanitizePlainText(item.title,100)}` });
       const qty = Number(item.quantity); if (!Number.isInteger(qty) || qty < 1 || qty > 99) return res.status(400).json({ success:false, message:`كمية غير صالحة للمنتج: ${product.title}` });
       let itemPrice = Number(product.price) || 0; let stock = Number(product.stockQuantity) || 0; let sku = product.sku || ''; let variantText = '', variantId='', variantValue='';
@@ -1692,7 +1957,7 @@ app.post('/api/orders', orderLimiter, async (req, res) => {
     const pay = allowedPayments.includes(String(paymentMethod)) ? String(paymentMethod) : (method === 'pickup' && settings.paymentStorePickup ? 'pay_at_store' : (settings.paymentCashOnDelivery ? 'cash_on_delivery' : allowedPayments[0]));
     if (!pay) return res.status(400).json({ success:false, message:'لا توجد طريقة دفع متاحة حالياً' });
     const total = Math.max(0, Math.round((subtotal - coupon.discount + quote.amount)*100)/100);
-    const orderNumber = `WEB-${new Date().toISOString().replace(/[-:T]/g,'').slice(0,14)}-${Math.floor(1000+Math.random()*9000)}`;
+    const orderNumber = `WEB-${new Date().toISOString().replace(/[-:T]/g,'').slice(0,14)}-${crypto.randomInt(100000,1000000)}`;
     const order = new Order({ orderNumber, checkoutToken:safeToken||undefined, customerName:safeName, customerPhone:safePhone, customerAddress:method==='pickup'?'استلام من المعرض':safeAddress, notes:sanitizePlainText(notes,700), visitorId:sanitizePlainText(visitorId,120), sessionId:sanitizePlainText(sessionId,140), deliveryMethod:method, governorate:sanitizePlainText(governorate,100), area:sanitizePlainText(area,120), shippingAmount:quote.amount, paymentMethod:pay, paymentStatus:'pending', couponCode:coupon.code, discountAmount:coupon.discount, items:orderItems, subtotal, total, stockReservationStatus:'none', statusHistory:[{status:'pending',at:new Date(),note:'تم استلام الطلب من الموقع — في انتظار إنشاء فاتورة البيع من Technology POS'}] });
     await order.save();
     if (order.visitorId) {
@@ -1707,20 +1972,27 @@ app.post('/api/orders', orderLimiter, async (req, res) => {
     res.json({success:true,message:'تم استلام طلبك وسيتم تأكيده بعد إنشاء الفاتورة من المتجر',orderId:order.orderNumber,orderNumber:order.orderNumber,subtotal,discountAmount:coupon.discount,shippingAmount:quote.amount,total,paymentMethod:pay,deliveryMethod:method});
   } catch(err){
     if (err?.code===11000 && req.body?.checkoutToken) { const existing=await Order.findOne({checkoutToken:sanitizePlainText(req.body.checkoutToken,160)}).lean().catch(()=>null); if(existing)return res.json({success:true,idempotent:true,orderId:existing.orderNumber,orderNumber:existing.orderNumber,total:existing.total,subtotal:existing.subtotal,shippingAmount:existing.shippingAmount,discountAmount:existing.discountAmount,paymentMethod:existing.paymentMethod,deliveryMethod:existing.deliveryMethod}); }
-    console.error('Error submitting order:',err);res.status(err.statusCode||500).json({success:false,message:err.statusCode?err.message:'خطأ أثناء تقديم الطلب'});
+    console.error('Error submitting order:',err);res.status(err.statusCode||500).json({success:false,message:safeMsg(err,'خطأ أثناء تقديم الطلب')});
   }
 });
 
 app.post('/api/checkout/quote', publicWriteLimiter, async (req,res)=>{
-  try{await ensureDBConnection();const settings=await getOrCreateSettings();const subtotal=Math.max(0,Number(req.body?.subtotal)||0);const quote=await getShippingQuote(settings,req.body?.deliveryMethod==='shipping'?'shipping':'pickup',req.body?.governorate||'',subtotal);const coupon=await validateCouponCode(req.body?.couponCode||'',subtotal);res.json({shippingAmount:quote.amount,discountAmount:coupon.discount,total:Math.max(0,Math.round((subtotal-coupon.discount+quote.amount)*100)/100),eta:quote.zone?.eta||'',couponCode:coupon.code});}catch(err){res.status(err.statusCode||400).json({message:err.message});}
+  try{await ensureDBConnection();const settings=await getOrCreateSettings();const subtotal=Math.max(0,Number(req.body?.subtotal)||0);const quote=await getShippingQuote(settings,req.body?.deliveryMethod==='shipping'?'shipping':'pickup',req.body?.governorate||'',subtotal);const coupon=await validateCouponCode(req.body?.couponCode||'',subtotal);res.json({shippingAmount:quote.amount,discountAmount:coupon.discount,total:Math.max(0,Math.round((subtotal-coupon.discount+quote.amount)*100)/100),eta:quote.zone?.eta||'',couponCode:coupon.code});}catch(err){res.status(err.statusCode||400).json({message:safeMsg(err,'تعذر حساب الشحن')});}
 });
-app.post('/api/coupons/validate', publicWriteLimiter, async (req,res)=>{try{await ensureDBConnection();const r=await validateCouponCode(req.body?.code,Math.max(0,Number(req.body?.subtotal)||0));res.json({valid:true,code:r.code,discountAmount:r.discount});}catch(err){res.status(err.statusCode||400).json({valid:false,message:err.message});}});
+app.post('/api/coupons/validate', publicWriteLimiter, async (req,res)=>{try{await ensureDBConnection();const r=await validateCouponCode(req.body?.code,Math.max(0,Number(req.body?.subtotal)||0));res.json({valid:true,code:r.code,discountAmount:r.discount});}catch(err){res.status(err.statusCode||400).json({valid:false,message:safeMsg(err,'كود الخصم غير صالح')});}});
 
-app.get('/api/orders/track', publicWriteLimiter, async (req,res)=>{
-  try{await ensureDBConnection();const orderNumber=sanitizePlainText(req.query.orderNumber,80);const phone=normalizePhoneNumber(req.query.phone);if(!orderNumber||!phone)return res.status(400).json({message:'رقم الطلب ورقم الهاتف مطلوبان'});const order=await Order.findOne({orderNumber,customerPhone:phone}).lean();if(!order)return res.status(404).json({message:'لم يتم العثور على الطلب بهذه البيانات'});res.json({orderNumber:order.orderNumber,status:order.status,createdAt:order.createdAt,total:order.total,shippingAmount:order.shippingAmount,discountAmount:order.discountAmount,deliveryMethod:order.deliveryMethod,paymentMethod:order.paymentMethod,paymentStatus:order.paymentStatus||'pending',posInvoiceId:order.posInvoiceId||'',invoiceCreatedAt:order.invoiceCreatedAt||null,shippingCarrier:order.shippingCarrier||'',trackingNumber:order.trackingNumber||'',trackingUrl:order.trackingUrl||'',estimatedDeliveryAt:order.estimatedDeliveryAt||null,items:(order.items||[]).map(i=>({title:i.title,variant:i.variant,quantity:i.quantity,price:i.price})),statusHistory:(order.statusHistory||[]).map(x=>({status:x.status,at:x.at,note:x.note}))});}catch(err){res.status(500).json({message:'تعذر تتبع الطلب'});}
+// M5: tracking endpoints are guessable targets (order number + phone), so they get a strict shared limit
+// (10 / 10 min / IP) and a growing delay after repeated misses.
+const trackLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 10, keyPrefix: 'track' });
+async function trackMissDelay(req) {
+  try { if (await rateLimitPeek(`track-miss:${getClientIp(req)}`) >= 3) await new Promise(r => setTimeout(r, 1500)); } catch (_) {}
+}
+async function trackMiss(req) { try { await rateLimitHit(`track-miss:${getClientIp(req)}`, 10 * 60 * 1000); } catch (_) {} }
+app.get('/api/orders/track', trackLimiter, async (req,res)=>{
+  try{await ensureDBConnection();const orderNumber=sanitizePlainText(req.query.orderNumber,80);const phone=normalizePhoneNumber(req.query.phone);if(!orderNumber||!phone)return res.status(400).json({message:'رقم الطلب ورقم الهاتف مطلوبان'});await trackMissDelay(req);const order=await Order.findOne({orderNumber,customerPhone:phone}).lean();if(!order){await trackMiss(req);return res.status(404).json({message:'لم يتم العثور على الطلب بهذه البيانات'});}res.json({orderNumber:order.orderNumber,status:order.status,createdAt:order.createdAt,total:order.total,shippingAmount:order.shippingAmount,discountAmount:order.discountAmount,deliveryMethod:order.deliveryMethod,paymentMethod:order.paymentMethod,paymentStatus:order.paymentStatus||'pending',posInvoiceId:order.posInvoiceId||'',invoiceCreatedAt:order.invoiceCreatedAt||null,shippingCarrier:order.shippingCarrier||'',trackingNumber:order.trackingNumber||'',trackingUrl:order.trackingUrl||'',estimatedDeliveryAt:order.estimatedDeliveryAt||null,items:(order.items||[]).map(i=>({title:i.title,variant:i.variant,quantity:i.quantity,price:i.price})),statusHistory:(order.statusHistory||[]).map(x=>({status:x.status,at:x.at,note:x.note}))});}catch(err){res.status(500).json({message:'تعذر تتبع الطلب'});}
 });
 
-app.get('/api/reviews/:productId', async (req,res)=>{try{await ensureDBConnection();const reviews=await Review.find({productId:req.params.productId,$or:[{status:'published'},{status:{$exists:false},approved:true}]}).sort({createdAt:-1}).limit(50).lean();const clean=reviews.map(r=>({...r,comment:r.publishedComment||r.comment||r.originalComment||'',storeReply:r.storeReply||''}));const avg=clean.length?clean.reduce((a,r)=>a+Number(r.rating||0),0)/clean.length:0;res.json({reviews:clean,average:Math.round(avg*10)/10,count:clean.length});}catch(err){res.status(500).json({message:'تعذر تحميل التقييمات'});}});
+app.get('/api/reviews/:productId', publicWriteLimiter, async (req,res)=>{try{await ensureDBConnection();const reviews=await Review.find({productId:req.params.productId,$or:[{status:'published'},{status:{$exists:false},approved:true}]}).sort({createdAt:-1}).limit(50).lean();const clean=reviews.map(r=>({...r,comment:r.publishedComment||r.comment||r.originalComment||'',storeReply:r.storeReply||''}));const avg=clean.length?clean.reduce((a,r)=>a+Number(r.rating||0),0)/clean.length:0;res.json({reviews:clean,average:Math.round(avg*10)/10,count:clean.length});}catch(err){res.status(500).json({message:'تعذر تحميل التقييمات'});}});
 app.post('/api/reviews', publicWriteLimiter, async (req,res)=>{try{await ensureDBConnection();const productId=String(req.body?.productId||'');const product=await Product.findById(productId).select('_id');if(!product)return res.status(404).json({message:'المنتج غير موجود'});const name=sanitizePlainText(req.body?.name,80);const rating=Math.max(1,Math.min(5,Number(req.body?.rating)||0));const comment=sanitizePlainText(req.body?.comment,800);if(!name||!rating)return res.status(400).json({message:'الاسم والتقييم مطلوبان'});let verifiedPurchase=false,verifiedOrderNumber='';const orderNumber=sanitizePlainText(req.body?.orderNumber,80),phone=normalizePhoneNumber(req.body?.phone);if(orderNumber&&phone){const order=await Order.findOne({orderNumber,customerPhone:phone,posInvoiceId:{$exists:true,$nin:['',null]},status:{$ne:'cancelled'},'items.productId':productId}).select('orderNumber').lean();if(order){verifiedPurchase=true;verifiedOrderNumber=order.orderNumber;}}await Review.create({productId,name,rating,comment,originalComment:comment,publishedComment:comment,status:'pending',approved:false,verifiedPurchase,verifiedOrderNumber});res.status(201).json({success:true,verifiedPurchase,message:verifiedPurchase?'تم استلام تقييمك كمشتري موثّق وسيظهر بعد المراجعة':'تم استلام تقييمك وسيظهر بعد مراجعته من إدارة المتجر'});}catch(err){res.status(500).json({message:'تعذر إرسال التقييم'});}});
 
 
@@ -1742,7 +2014,7 @@ app.put('/api/admin/maintenance/catalog', requireAdminAuth, requirePermission('m
       { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
     await logActivity('تحديث كتالوج الصيانة', `تحديث ${clean.categories.length} أقسام و${clean.services.length} خدمات`, req.adminUser.username);
     res.set('Cache-Control','no-store').json({ success: true, catalog: clean });
-  } catch (err) { res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : 'تعذر حفظ إعدادات الصيانة' }); }
+  } catch (err) { res.status(err.statusCode || 500).json({ message: safeMsg(err, 'تعذر حفظ إعدادات الصيانة') }); }
 });
 
 // Service center. Public endpoints disclose only ticket status when BOTH code and phone match.
@@ -1781,7 +2053,7 @@ app.post('/api/maintenance/requests', maintenanceLimiter, async (req, res) => {
     res.status(500).json({ message: 'تعذر تسجيل طلب الصيانة حاليًا. حاول مرة أخرى.' });
   }
 });
-app.post('/api/maintenance/track', publicWriteLimiter, async (req, res) => {
+app.post('/api/maintenance/track', trackLimiter, async (req, res) => {
   try {
     const ticketNumber = String(req.body?.ticket || '').trim().toUpperCase();
     const customerPhone = normalizePhoneNumber(req.body?.phone);
@@ -1789,7 +2061,7 @@ app.post('/api/maintenance/track', publicWriteLimiter, async (req, res) => {
       return res.status(400).json({ message: 'أدخل رقم متابعة صحيحًا ورقم الهاتف المسجل' });
     await ensureDBConnection();
     const ticket = await MaintenanceRequest.findOne({ ticketNumber, customerPhone }).select('ticketNumber serviceType serviceTitle status statusHistory createdAt updatedAt').lean();
-    if (!ticket) return res.status(404).json({ message: 'لم يتم العثور على طلب بهذه البيانات' });
+    if (!ticket) { await trackMiss(req); return res.status(404).json({ message: 'لم يتم العثور على طلب بهذه البيانات' }); }
     res.set('Cache-Control', 'no-store').json({ ticketNumber: ticket.ticketNumber, serviceType: ticket.serviceType, serviceTitle: ticket.serviceTitle, status: ticket.status, createdAt: ticket.createdAt, updatedAt: ticket.updatedAt, statusHistory: (ticket.statusHistory || []).map(x => ({ status: x.status, at: x.at })) });
   } catch (err) {
     res.status(500).json({ message: 'تعذر جلب حالة الطلب' });
@@ -1853,12 +2125,12 @@ app.put('/api/admin/maintenance/:id', requireAdminAuth, requirePermission('manag
   }
 });
 
-app.post('/api/stock-notify', publicWriteLimiter, async (req,res)=>{try{await ensureDBConnection();const product=await Product.findById(req.body?.productId).select('title stockQuantity');if(!product)return res.status(404).json({message:'المنتج غير موجود'});const phone=normalizePhoneNumber(req.body?.phone);if(!phone)return res.status(400).json({message:'رقم الهاتف مطلوب'});const name=sanitizePlainText(req.body?.name,80);await StockNotify.findOneAndUpdate({productId:product._id,phone,status:'waiting'},{$set:{productTitle:product.title,name,createdAt:new Date()}},{upsert:true,new:true});res.json({success:true,message:'تم تسجيل طلب التنبيه عند توفر المنتج'});}catch(err){res.status(500).json({message:'تعذر تسجيل طلب التنبيه'});}});
+app.post('/api/stock-notify', publicWriteLimiter, async (req,res)=>{try{await ensureDBConnection();const notifyPid=typeof req.body?.productId==='string'?req.body.productId:'';if(!/^[a-f0-9]{24}$/i.test(notifyPid))return res.status(400).json({message:'منتج غير صالح'});const product=await Product.findById(notifyPid).select('title stockQuantity');if(!product)return res.status(404).json({message:'المنتج غير موجود'});const phone=normalizePhoneNumber(req.body?.phone);if(!phone)return res.status(400).json({message:'رقم الهاتف مطلوب'});const name=sanitizePlainText(req.body?.name,80);await StockNotify.findOneAndUpdate({productId:product._id,phone,status:'waiting'},{$set:{productTitle:product.title,name,createdAt:new Date()}},{upsert:true,new:true});res.json({success:true,message:'تم تسجيل طلب التنبيه عند توفر المنتج'});}catch(err){res.status(500).json({message:'تعذر تسجيل طلب التنبيه'});}});
 
 // V8 admin: coupons, reviews and stock notifications
 app.get('/api/admin/coupons', requireAdminAuth, requireAnyPermission('manage_settings','manage_marketing'), async(req,res)=>{res.json(await Coupon.find().sort({createdAt:-1}).lean());});
-app.post('/api/admin/coupons', requireAdminAuth, requireAnyPermission('manage_settings','manage_marketing'), async(req,res)=>{try{const code=sanitizePlainText(req.body?.code,40).toUpperCase();if(!code)return res.status(400).json({message:'كود الخصم مطلوب'});const doc=await Coupon.create({code,type:req.body?.type==='fixed'?'fixed':'percent',value:Math.max(0,Number(req.body?.value)||0),minSubtotal:Math.max(0,Number(req.body?.minSubtotal)||0),maxDiscount:Math.max(0,Number(req.body?.maxDiscount)||0),startsAt:parseOptionalDate(req.body?.startsAt),endsAt:parseOptionalDate(req.body?.endsAt),usageLimit:Math.max(0,Math.floor(Number(req.body?.usageLimit)||0)),enabled:req.body?.enabled!==false});await logActivity('إضافة كوبون',`تم إضافة كوبون ${code}`,req.adminUser.username);res.status(201).json(doc);}catch(err){res.status(400).json({message:err.code===11000?'كود الخصم موجود بالفعل':err.message});}});
-app.put('/api/admin/coupons/:id', requireAdminAuth, requireAnyPermission('manage_settings','manage_marketing'), async(req,res)=>{try{const update={};['code','type','value','minSubtotal','maxDiscount','usageLimit','enabled'].forEach(k=>{if(req.body?.[k]!==undefined)update[k]=req.body[k]});if(update.code)update.code=sanitizePlainText(update.code,40).toUpperCase();if(update.type&&!['percent','fixed'].includes(update.type))update.type='percent';['value','minSubtotal','maxDiscount','usageLimit'].forEach(k=>{if(update[k]!==undefined)update[k]=Math.max(0,Number(update[k])||0)});if(req.body?.startsAt!==undefined)update.startsAt=parseOptionalDate(req.body.startsAt)||null;if(req.body?.endsAt!==undefined)update.endsAt=parseOptionalDate(req.body.endsAt)||null;const doc=await Coupon.findByIdAndUpdate(req.params.id,update,{new:true});if(!doc)return res.status(404).json({message:'الكوبون غير موجود'});res.json(doc);}catch(err){res.status(400).json({message:err.message});}});
+app.post('/api/admin/coupons', requireAdminAuth, requireAnyPermission('manage_settings','manage_marketing'), async(req,res)=>{try{const code=sanitizePlainText(req.body?.code,40).toUpperCase();if(!code)return res.status(400).json({message:'كود الخصم مطلوب'});const doc=await Coupon.create({code,type:req.body?.type==='fixed'?'fixed':'percent',value:Math.max(0,Number(req.body?.value)||0),minSubtotal:Math.max(0,Number(req.body?.minSubtotal)||0),maxDiscount:Math.max(0,Number(req.body?.maxDiscount)||0),startsAt:parseOptionalDate(req.body?.startsAt),endsAt:parseOptionalDate(req.body?.endsAt),usageLimit:Math.max(0,Math.floor(Number(req.body?.usageLimit)||0)),enabled:req.body?.enabled!==false});await logActivity('إضافة كوبون',`تم إضافة كوبون ${code}`,req.adminUser.username);res.status(201).json(doc);}catch(err){res.status(400).json({message:err.code===11000?'كود الخصم موجود بالفعل':safeMsg(err,'بيانات الكوبون غير صالحة')});}});
+app.put('/api/admin/coupons/:id', requireAdminAuth, requireAnyPermission('manage_settings','manage_marketing'), async(req,res)=>{try{const update={};['code','type','value','minSubtotal','maxDiscount','usageLimit','enabled'].forEach(k=>{if(req.body?.[k]!==undefined)update[k]=req.body[k]});if(update.code)update.code=sanitizePlainText(update.code,40).toUpperCase();if(update.type&&!['percent','fixed'].includes(update.type))update.type='percent';['value','minSubtotal','maxDiscount','usageLimit'].forEach(k=>{if(update[k]!==undefined)update[k]=Math.max(0,Number(update[k])||0)});if(req.body?.startsAt!==undefined)update.startsAt=parseOptionalDate(req.body.startsAt)||null;if(req.body?.endsAt!==undefined)update.endsAt=parseOptionalDate(req.body.endsAt)||null;const doc=await Coupon.findByIdAndUpdate(req.params.id,update,{new:true});if(!doc)return res.status(404).json({message:'الكوبون غير موجود'});res.json(doc);}catch(err){res.status(400).json({message:safeMsg(err,'بيانات الكوبون غير صالحة')});}});
 app.delete('/api/admin/coupons/:id', requireAdminAuth, requireAnyPermission('manage_settings','manage_marketing'), async(req,res)=>{await Coupon.findByIdAndDelete(req.params.id);res.json({success:true});});
 app.get('/api/admin/reviews', requireAdminAuth, requireAnyPermission('manage_settings','manage_marketing'), async(req,res)=>{try{const filter={};const status=sanitizePlainText(req.query?.status,20);const search=sanitizePlainText(req.query?.search,100);if(status&&['pending','published','rejected','hidden'].includes(status)){if(status==='published')filter.$or=[{status:'published'},{status:{$exists:false},approved:true}];else filter.status=status;}if(search)filter.$and=[{$or:[{name:{$regex:escapeRegexLiteral(search),$options:'i'}},{comment:{$regex:escapeRegexLiteral(search),$options:'i'}},{originalComment:{$regex:escapeRegexLiteral(search),$options:'i'}},{publishedComment:{$regex:escapeRegexLiteral(search),$options:'i'}}]}];const reviews=await Review.find(filter).populate('productId','title image sku').sort({createdAt:-1}).limit(500).lean();res.json(reviews.map(r=>({...r,status:r.status||(r.approved?'published':'pending'),originalComment:r.originalComment||r.comment||'',publishedComment:r.publishedComment||r.comment||''})));}catch(err){res.status(500).json({message:'تعذر تحميل التقييمات'});}});
 app.put('/api/admin/reviews/:id', requireAdminAuth, requireAnyPermission('manage_settings','manage_marketing'), async(req,res)=>{try{const doc=await Review.findById(req.params.id);if(!doc)return res.status(404).json({message:'التقييم غير موجود'});const allowed=['pending','published','rejected','hidden'];let status=allowed.includes(req.body?.status)?req.body.status:null;if(req.body?.approved!==undefined&&!status)status=req.body.approved?'published':'hidden';if(req.body?.publishedComment!==undefined)doc.publishedComment=sanitizePlainText(req.body.publishedComment,800);if(!doc.originalComment)doc.originalComment=doc.comment||'';if(req.body?.storeReply!==undefined)doc.storeReply=sanitizePlainText(req.body.storeReply,800);if(status){doc.status=status;doc.approved=status==='published';}doc.moderatedBy=req.adminUser?.username||'';doc.moderatedAt=new Date();doc.updatedAt=new Date();await doc.save();await logActivity('مراجعة تقييم',`${doc.name} → ${doc.status}`,req.adminUser.username);res.json(doc);}catch(err){res.status(500).json({message:'تعذر تحديث التقييم'});}});
@@ -1874,14 +2146,14 @@ app.get('/api/categories', async (req, res) => {
     const categories = await Category.find().sort({ createdAt: 1 });
     res.json(categories);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء جلب الأقسام', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء جلب الأقسام' }));
   }
 });
 
 // إضافة قسم جديد
 app.post('/api/categories', requireAdminAuth, requirePermission('manage_categories'), async (req, res) => {
   try {
-    const { name } = req.body;
+    const name = sanitizePlainText(req.body?.name, 100);
     if (!name) return res.status(400).json({ message: 'اسم القسم مطلوب' });
     
     const existing = await Category.findOne({ name });
@@ -1892,7 +2164,7 @@ app.post('/api/categories', requireAdminAuth, requirePermission('manage_categori
     await logActivity('إضافة قسم', `تم إضافة قسم جديد باسم: ${name}`, req.adminUser.username);
     res.status(201).json(newCategory);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء إضافة القسم', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء إضافة القسم' }));
   }
 });
 
@@ -1904,14 +2176,15 @@ app.delete('/api/categories/:name', requireAdminAuth, requirePermission('manage_
     await logActivity('حذف قسم', `تم حذف القسم: ${name}`, req.adminUser.username);
     res.json({ message: 'تم حذف القسم بنجاح' });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء حذف القسم', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء حذف القسم' }));
   }
 });
 
 // تعديل اسم قسم وتحديث كل منتجاته
 app.put('/api/categories/rename', requireAdminAuth, requirePermission('manage_categories'), async (req, res) => {
   try {
-    const { oldCategory, newCategory } = req.body;
+    const oldCategory = sanitizePlainText(req.body?.oldCategory, 100) || String(req.body?.oldCategory || '').slice(0, 100);
+    const newCategory = sanitizePlainText(req.body?.newCategory, 100);
     if (!oldCategory || !newCategory) {
       return res.status(400).json({ message: 'الرجاء إرسال الاسم القديم والجديد للقسم' });
     }
@@ -1930,7 +2203,7 @@ app.put('/api/categories/rename', requireAdminAuth, requirePermission('manage_ca
       modifiedCount: result.modifiedCount 
     });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء تعديل اسم القسم', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء تعديل اسم القسم' }));
   }
 });
 
@@ -1943,37 +2216,116 @@ app.get('/api/backup', requireAdminAuth, requirePermission('manage_backup'), asy
     res.setHeader('Content-disposition', 'attachment; filename=technology-store-backup.json');
     res.setHeader('Content-type', 'application/json');
     res.send(JSON.stringify(backupData, null, 2));
-    logActivity('تحميل نسخة احتياطية', 'تم تنزيل نسخة احتياطية متضمنة طلبات الصيانة', req.adminUser.username).catch(() => null);
+    logActivity('تحميل نسخة احتياطية', `تم تنزيل نسخة احتياطية متضمنة طلبات الصيانة — IP ${getClientIp(req)}`, req.adminUser.username).catch(() => null);
+    sendSecurityAlert('تحميل نسخة احتياطية', `${req.adminUser.username} من ${getClientIp(req)}`);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء إنشاء النسخة الاحتياطية', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء إنشاء النسخة الاحتياطية' }));
   }
 });
 
 // 2. Import Data (Restore)
+// C3: parse + validate EVERYTHING first, take a safety backup, then replace inside one transaction.
+const RESTORE_COLLECTIONS = [
+  ['categories', Category], ['products', Product], ['settings', Settings], ['orders', Order], ['analytics', Analytics],
+  ['coupons', Coupon], ['reviews', Review], ['stockNotify', StockNotify], ['returns', ReturnRequest],
+  ['maintenance', MaintenanceRequest], ['maintenanceCatalog', MaintenanceCatalog]
+];
+const RESTORE_REQUIRED_KEYS = ['categories', 'products', 'settings'];
+function isTransactionUnsupported(err) {
+  return err && (err.code === 20 || /Transaction numbers are only allowed|replica set member or mongos|does not support transactions/i.test(String(err.message || '')));
+}
+async function replaceCollections(plan, session) {
+  const opts = session ? { session } : {};
+  for (const { Model, docs } of plan) {
+    await Model.deleteMany({}, opts);
+    if (docs.length) await Model.insertMany(docs, opts);
+  }
+}
 app.post('/api/restore', requireAdminAuth, requirePermission('manage_backup'), async (req, res) => {
   try {
     if (!req.files || !req.files.backupFile) return res.status(400).json({ message: 'الرجاء إرفاق ملف النسخة الاحتياطية' });
-    const file = req.files.backupFile; const fileContent = fs.readFileSync(file.tempFilePath, 'utf8'); const backupData = JSON.parse(fileContent);
-    if (!backupData.categories || !backupData.products || !backupData.settings) return res.status(400).json({ message: 'ملف غير صالح أو تالف' });
-    const products = (backupData.products || []).map(p => ({...p,image:p.image||'/assets/no-image.svg',category:p.category||'غير مصنف'}));
-    await Promise.all([Category.deleteMany({}), Product.deleteMany({}), Settings.deleteMany({}), Order.deleteMany({}), Analytics.deleteMany({}), Coupon.deleteMany({}), Review.deleteMany({}), StockNotify.deleteMany({}), ReturnRequest.deleteMany({})]);
-    // Preserve existing service tickets when restoring an older backup without a maintenance section.
-    if (Array.isArray(backupData.maintenance)) await MaintenanceRequest.deleteMany({});
-    if (Array.isArray(backupData.maintenanceCatalog)) await MaintenanceCatalog.deleteMany({});
-    if (backupData.categories?.length) await Category.insertMany(backupData.categories);
-    if (products.length) await Product.insertMany(products);
-    if (backupData.settings?.length) await Settings.insertMany(backupData.settings);
-    if (backupData.orders?.length) await Order.insertMany(backupData.orders);
-    if (backupData.analytics?.length) await Analytics.insertMany(backupData.analytics);
-    if (backupData.coupons?.length) await Coupon.insertMany(backupData.coupons);
-    if (backupData.reviews?.length) await Review.insertMany(backupData.reviews);
-    if (backupData.stockNotify?.length) await StockNotify.insertMany(backupData.stockNotify);
-    if (backupData.returns?.length) await ReturnRequest.insertMany(backupData.returns);
-    if (Array.isArray(backupData.maintenance) && backupData.maintenance.length) await MaintenanceRequest.insertMany(backupData.maintenance);
-    if (Array.isArray(backupData.maintenanceCatalog) && backupData.maintenanceCatalog.length) await MaintenanceCatalog.insertMany(backupData.maintenanceCatalog);
-    await logActivity('استعادة نسخة احتياطية', `تم استعادة نسخة V${backupData.backupVersion || 2}`, req.adminUser.username);
+    const file = req.files.backupFile;
+    let backupData;
+    try { backupData = JSON.parse(fs.readFileSync(file.tempFilePath, 'utf8')); }
+    catch (_) { return res.status(400).json({ message: 'ملف غير صالح أو تالف' }); }
+    finally { try { fs.unlinkSync(file.tempFilePath); } catch (_) {} }
+    if (!backupData || typeof backupData !== 'object' || Array.isArray(backupData) || RESTORE_REQUIRED_KEYS.some(k => !Array.isArray(backupData[k]))) {
+      return res.status(400).json({ message: 'ملف غير صالح أو تالف' });
+    }
+    await ensureDBConnection();
+
+    // Current POS key is preserved; it is never read from the file (the file is not a trusted source for secrets).
+    const currentSettings = await Settings.findOne().select('posApiKey').lean();
+    const currentPosKey = currentSettings?.posApiKey || '';
+
+    // 1) Build the plan from the allowed top-level keys only, and validate every document BEFORE touching the database.
+    const plan = []; let invalidCount = 0;
+    for (const [key, Model] of RESTORE_COLLECTIONS) {
+      if (!Array.isArray(backupData[key])) continue;           // absent in the file => leave current data untouched
+      const docs = [];
+      for (const raw of backupData[key]) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { invalidCount++; continue; }
+        const doc = { ...raw };
+        if (key === 'categories') doc.name = sanitizePlainText(doc.name, 200);
+        if (key === 'products') { doc.image = doc.image || '/assets/no-image.svg'; doc.category = sanitizePlainText(doc.category || 'غير مصنف', 200) || 'غير مصنف'; }
+        if (key === 'settings') { delete doc.posApiKey; if (currentPosKey) doc.posApiKey = currentPosKey; }
+        let verr = null;
+        try { verr = new Model(doc).validateSync(); } catch (_) { verr = true; }
+        if (verr) { invalidCount++; continue; }
+        docs.push(doc);
+      }
+      plan.push({ key, Model, docs });
+    }
+    if (invalidCount > 0) {
+      return res.status(400).json({ message: 'ملف النسخة الاحتياطية يحتوي على سجلات غير صالحة ولم يتم تغيير أي بيانات', invalidCount });
+    }
+
+    // 2) Safety backup right before the restore (aborts the restore if it fails).
+    let snapshot;
+    try {
+      snapshot = await buildCurrentBackupData({ keepSecrets: true });
+      if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
+        await createCloudBackup('pre-restore', req.adminUser.username);
+      } else {
+        console.warn('RESTORE: Cloudinary is not configured; only the in-memory rollback snapshot was taken.');
+      }
+    } catch (err) {
+      console.error('RESTORE pre-backup failed:', err);
+      return res.status(500).json({ message: 'تعذر إنشاء نسخة احتياطية قبل الاستعادة، لذلك لم يتم تغيير أي بيانات' });
+    }
+    const rollbackPlan = plan.map(({ key, Model }) => ({ Model, docs: snapshot[key] || [] }));
+
+    // 3) Replace. Transaction when the deployment supports it; otherwise validate-first + rollback from the snapshot.
+    try {
+      let done = false;
+      try {
+        const dbSession = await mongoose.startSession();
+        try { await dbSession.withTransaction(async () => { await replaceCollections(plan, dbSession); }); done = true; }
+        finally { await dbSession.endSession(); }
+      } catch (err) {
+        if (!isTransactionUnsupported(err)) throw err;
+      }
+      if (!done) {
+        try { await replaceCollections(plan); }
+        catch (err) {
+          console.error('RESTORE failed, rolling back from snapshot:', err);
+          try { await replaceCollections(rollbackPlan); }
+          catch (rbErr) { console.error('RESTORE ROLLBACK FAILED - use the pre-restore backup:', rbErr); }
+          throw err;
+        }
+      }
+    } catch (err) {
+      console.error('RESTORE ERROR:', err);
+      if (err && (err.code === 11000 || /E11000/.test(String(err.message || '')))) {
+        return res.status(400).json({ message: 'ملف النسخة الاحتياطية يحتوي على سجلات مكررة ولم يتم تغيير أي بيانات' });
+      }
+      return res.status(500).json({ message: 'خطأ أثناء استعادة النسخة الاحتياطية' });
+    }
+    const counts = plan.map(x => `${x.key}:${x.docs.length}`).join(' ');
+    await logActivity('استعادة نسخة احتياطية', `تم استعادة نسخة V${Number(backupData.backupVersion) || 2} (${counts}) — IP ${getClientIp(req)}`, req.adminUser.username);
+    sendSecurityAlert('استعادة نسخة احتياطية', `${req.adminUser.username} من ${getClientIp(req)} (${counts})`);
     res.json({ message: 'تم استعادة النسخة الاحتياطية بنجاح!' });
-  } catch (err) { console.error('RESTORE ERROR:', err); res.status(500).json({ message: 'خطأ أثناء استعادة النسخة الاحتياطية', error: err.message }); }
+  } catch (err) { console.error('RESTORE ERROR:', err); res.status(500).json({ message: 'خطأ أثناء استعادة النسخة الاحتياطية' }); }
 });
 
 // --- الـ API Routes ---
@@ -1982,6 +2334,7 @@ app.post('/api/restore', requireAdminAuth, requirePermission('manage_backup'), a
 app.get('/api/products', optionalAdminAuth, async (req, res) => {
   try {
     await ensureDBConnection();
+    res.set('Vary', 'Authorization');   // P1: the same URL answers differently for admins
     const productFilter = req.adminUser ? {} : { isHidden: { $ne: true } };
     let query = Product.find(productFilter)
       .sort({ createdAt: -1 })
@@ -2004,14 +2357,15 @@ app.get('/api/products', optionalAdminAuth, async (req, res) => {
     res.json(products);
   } catch (error) {
     console.error('GET /api/products error:', error);
-    res.status(500).json({ message: error.message || 'Internal Server Error' });
+    console.error('[route-error]', error);
+    res.status(500).json({ message: 'حدث خطأ غير متوقع' });
   }
 });
 
 
 // Read-only live availability endpoint. The website can verify the latest POS-synced stock
 // before adding/increasing cart quantity, but it never changes stock itself.
-app.get('/api/products/:id/availability', async (req, res) => {
+app.get('/api/products/:id/availability', publicWriteLimiter, async (req, res) => {
   try {
     await ensureDBConnection();
     const product = await Product.findOne({ _id: req.params.id, isHidden: { $ne: true } })
@@ -2036,47 +2390,8 @@ app.get('/api/products/:id/availability', async (req, res) => {
 });
 
 
-// --- مسار الطوارئ لتنظيف قاعدة البيانات من المنتجات الوهمية (Emergency Cleanup) ---
-const handleEmergencyClean = async (req, res) => {
-  try {
-    const settings = await Settings.findOne();
-    const defaultImg = settings && settings.defaultProductImage ? settings.defaultProductImage : '';
-
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-
-    // حذف أي منتج ليس له صورة حقيقية أو ليس له قسم محدد للعودة للمنتجات الأصلية
-    const deleteFilter = {
-      $or: [
-        { image: { $exists: false } },
-        { image: null },
-        { image: "" },
-        { image: { $regex: /placehold\.co|no-image|No\+Image/i } },
-        { category: { $exists: false } },
-        { category: null },
-        { category: "" },
-        { category: "غير مصنف" },
-        ...(defaultImg ? [{ image: defaultImg }] : [])
-      ]
-    };
-
-    const deleteResult = await Product.deleteMany(deleteFilter);
-    const remainingCount = await Product.countDocuments();
-
-    res.json({
-      ok: true,
-      message: `تم تنظيف قاعدة البيانات بنجاح. تم حذف ${deleteResult.deletedCount} منتج وهمي.`,
-      deletedCount: deleteResult.deletedCount,
-      remainingCount: remainingCount
-    });
-  } catch (err) {
-    console.error('Emergency Clean Error:', err);
-    res.status(500).json({ ok: false, error: err.message });
-  }
-};
-
-// مسار الطوارئ - محمي بمفتاح سري في الـ header
-app.delete('/api/emergency-clean', requireAdminAuth, requirePermission('manage_backup'), handleEmergencyClean);
+// C4: the old /api/emergency-clean route was removed on purpose. It deleted every product with an empty or
+// default ('غير مصنف') category or a placeholder image, i.e. real catalogue items. Do not re-add it.
 
 
 // 2. إضافة منتج جديد مع رفع الصور
@@ -2149,7 +2464,8 @@ app.post('/api/products', requireAdminAuth, requirePermission('add_product'), as
     await logActivity('إضافة منتج', `تم إضافة منتج جديد: ${title}`, req.adminUser.username);
     res.status(201).json(newProduct);
   } catch (err) {
-    res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : 'خطأ أثناء إضافة المنتج', error: err.message });
+    if (!err.statusCode) console.error('[route-error]', err);
+    res.status(err.statusCode || 500).json({ message: safeMsg(err, 'خطأ أثناء إضافة المنتج') });
   }
 });
 
@@ -2201,7 +2517,7 @@ app.post('/api/products/bulk', requireAdminAuth, requirePermission('manage_backu
     await logActivity('استيراد منتجات', `تم استيراد/تحديث ${count} منتج من ملف CSV`, req.adminUser.username);
     res.status(201).json({ message: 'تم استيراد/تحديث المنتجات بنجاح', count, upserted: result.upsertedCount || 0, modified: result.modifiedCount || 0 });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء استيراد المنتجات', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء استيراد المنتجات' }));
   }
 });
 
@@ -2218,7 +2534,7 @@ app.put('/api/products/:id/quantity', requireAdminAuth, requirePermission('edit_
     await logActivity('تعديل كمية', `تم تحديث مخزون المنتج "${updatedProduct.title}" ليصبح ${stockQuantity}`, req.adminUser.username);
     res.json(updatedProduct);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء تحديث الكمية', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء تحديث الكمية' }));
   }
 });
 
@@ -2382,7 +2698,8 @@ app.put('/api/products/:id', requireAdminAuth, requirePermission('edit_product')
     await logActivity('تعديل منتج', `تم تعديل بيانات المنتج: ${updatedProduct.title}`, req.adminUser.username);
     res.json(updatedProduct);
   } catch (err) {
-    res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : 'خطأ أثناء تحديث المنتج', error: err.message });
+    if (!err.statusCode) console.error('[route-error]', err);
+    res.status(err.statusCode || 500).json({ message: safeMsg(err, 'خطأ أثناء تحديث المنتج') });
   }
 });
 
@@ -2400,7 +2717,7 @@ app.put('/api/products/:id/toggle-visibility', requireAdminAuth, requirePermissi
     await logActivity(isHidden ? 'إخفاء منتج' : 'إظهار منتج', `تم ${isHidden ? 'إخفاء' : 'إظهار'} المنتج: ${updatedProduct.title}`, req.adminUser.username);
     res.json(updatedProduct);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء تغيير حالة المنتج', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء تغيير حالة المنتج' }));
   }
 });
 
@@ -2426,7 +2743,7 @@ app.delete('/api/products/:id', requireAdminAuth, requirePermission('delete_prod
     await logActivity('حذف منتج', `تم حذف المنتج: ${product.title}`, req.adminUser.username);
     res.json({ message: 'تم حذف المنتج وصوره بنجاح' });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ أثناء حذف المنتج', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ أثناء حذف المنتج' }));
   }
 });
 
@@ -2442,8 +2759,13 @@ app.get('/api/settings', optionalAdminAuth, async (req, res) => {
     delete data.privacyNotice;
     const permissions = Array.isArray(req.adminUser?.permissions) ? req.adminUser.permissions : [];
     const canViewPrivateSettings = permissions.includes('all') || permissions.includes('manage_settings');
-    if (!canViewPrivateSettings) {
-      delete data.posApiKey;
+    // H1: the POS key is never sent back, not even to admins. Only a "configured" flag and the last 4 characters.
+    const storedPosKey = String(data.posApiKey || '').trim();
+    delete data.posApiKey;
+    if (canViewPrivateSettings) {
+      data.posApiKeyConfigured = Boolean(storedPosKey);
+      data.posApiKeyMasked = storedPosKey ? `••••${storedPosKey.slice(-4)}` : '';
+    } else {
       delete data.promoBannerImagePublicId;
     }
     const isPushConfigured = pushConfigured();
@@ -2453,7 +2775,8 @@ app.get('/api/settings', optionalAdminAuth, async (req, res) => {
     data.seasonalEffectActive = Boolean(data.seasonalEffectEnabled && data.seasonalEffect !== 'off' && isWindowActive(data.seasonalEffectStartsAt, data.seasonalEffectEndsAt));
     res.json(data);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في جلب الإعدادات', error: err.message });
+    console.error('GET /api/settings', err);
+    res.status(500).json({ message: 'خطأ في جلب الإعدادات' });
   }
 });
 
@@ -2570,7 +2893,9 @@ app.post('/api/settings', requireAdminAuth, requirePermission('manage_settings')
     }
 
     if (req.body && req.body.posApiKey !== undefined) {
-      settings.posApiKey = String(req.body.posApiKey).trim();
+      const newPosKey = String(req.body.posApiKey).trim();
+      if (newPosKey.length < 32) return res.status(400).json({ message: 'مفتاح الـ POS يجب ألا يقل عن 32 حرفاً' });
+      settings.posApiKey = newPosKey;
       updated = true;
       logMessage = logMessage ? logMessage + ' ومفتاح الـ POS' : 'تم تحديث مفتاح ربط الـ POS';
     }
@@ -2675,10 +3000,16 @@ app.post('/api/settings', requireAdminAuth, requirePermission('manage_settings')
     }
 
     await settings.save();
-    await logActivity('تعديل إعدادات', logMessage || 'تم تحديث إعدادات المتجر', req.adminUser.username);
-    res.json(settings);
+    await logActivity('تعديل إعدادات', `${logMessage || 'تم تحديث إعدادات المتجر'} — IP ${getClientIp(req)}`, req.adminUser.username);
+    const out = settings.toObject ? settings.toObject() : { ...settings };
+    const savedPosKey = String(out.posApiKey || '').trim();
+    delete out.posApiKey;                                   // H1: never echo the key back
+    out.posApiKeyConfigured = Boolean(savedPosKey);
+    out.posApiKeyMasked = savedPosKey ? `••••${savedPosKey.slice(-4)}` : '';
+    res.json(out);
   } catch (err) {
-    res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : 'خطأ أثناء تحديث الإعدادات', error: err.message });
+    if (!err.statusCode) console.error('POST /api/settings', err);
+    res.status(err.statusCode || 500).json({ message: safeMsg(err, 'خطأ أثناء تحديث الإعدادات') });
   }
 });
 
@@ -2700,7 +3031,7 @@ app.get('/api/products/suggest', async (req, res) => {
 
 // Optional Web Push subscriptions. Notifications use native VAPID signing and an empty push ping,
 // so no extra npm package is required. The service worker then fetches the latest public message.
-app.get('/api/push/latest', async (req, res) => {
+app.get('/api/push/latest', publicWriteLimiter, async (req, res) => {
   try {
     const settings = await getOrCreateSettings();
     res.set('Cache-Control', 'no-store');
@@ -2713,11 +3044,12 @@ app.get('/api/push/latest', async (req, res) => {
     });
   } catch (_) { res.json({ title: 'TECHNOLOGY STORE', body: 'لدينا تحديث جديد في المتجر', url: '/products', icon: '/icon-192.png' }); }
 });
-app.post('/api/push/subscribe', async (req, res) => {
+app.post('/api/push/subscribe', publicWriteLimiter, async (req, res) => {
   try {
     if (!pushConfigured()) return res.status(503).json({ message: 'Push notifications are not configured' });
     const sub = req.body || {};
-    if (!sub.endpoint || !sub.keys?.p256dh || !sub.keys?.auth || !isTrustedPushEndpoint(sub.endpoint)) return res.status(400).json({ message: 'اشتراك غير صالح' });
+    const okStr = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
+    if (!okStr(sub.endpoint, 600) || !okStr(sub.keys?.p256dh, 200) || !okStr(sub.keys?.auth, 100) || !isTrustedPushEndpoint(sub.endpoint)) return res.status(400).json({ message: 'اشتراك غير صالح' });
     await ensureDBConnection();
     await PushSubscription.findOneAndUpdate(
       { endpoint: String(sub.endpoint) },
@@ -2727,9 +3059,15 @@ app.post('/api/push/subscribe', async (req, res) => {
     res.json({ ok: true });
   } catch (err) { res.status(500).json({ message: 'تعذر حفظ اشتراك التنبيهات' }); }
 });
-app.delete('/api/push/subscribe', async (req, res) => {
-  try { await ensureDBConnection(); if (req.body?.endpoint) await PushSubscription.deleteOne({ endpoint: String(req.body.endpoint) }); res.json({ ok: true }); }
-  catch (_) { res.json({ ok: true }); }
+app.delete('/api/push/subscribe', publicWriteLimiter, async (req, res) => {
+  try {
+    // M2: removing a subscription needs the endpoint AND both keys, and all three must match the stored record.
+    const { endpoint, keys } = req.body || {};
+    if (typeof endpoint !== 'string' || typeof keys?.p256dh !== 'string' || typeof keys?.auth !== 'string' || !endpoint || endpoint.length > 600) return res.status(400).json({ message: 'اشتراك غير صالح' });
+    await ensureDBConnection();
+    await PushSubscription.deleteOne({ endpoint, 'keys.p256dh': keys.p256dh, 'keys.auth': keys.auth });
+    res.json({ ok: true });
+  } catch (_) { res.json({ ok: true }); }
 });
 app.post('/api/admin/push/send', requireAdminAuth, requirePermission('manage_settings'), async (req, res) => {
   try {
@@ -2759,7 +3097,7 @@ app.post('/api/admin/push/send', requireAdminAuth, requirePermission('manage_set
     await Promise.all(workers);
     await logActivity('إرسال إشعار', `Push: ناجح ${sent} — محذوف ${removed} — فشل ${failed}`, req.adminUser.username);
     res.json({ ok: true, sent, removed, failed, total: subs.length });
-  } catch (err) { res.status(500).json({ message: 'تعذر إرسال الإشعار', error: err.message }); }
+  } catch (err) { (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر إرسال الإشعار' })); }
 });
 
 let confirmedSalesCache = { until: 0, counts: {} };
@@ -2794,7 +3132,7 @@ app.get('/api/analytics', requireAdminAuth, requirePermission('view_reports'), a
     const doc = await getOrCreateAnalytics();
     res.json(doc);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في جلب الإحصائيات', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ في جلب الإحصائيات' }));
   }
 });
 
@@ -2807,7 +3145,7 @@ app.get('/api/admin/analytics/archives', requireAdminAuth, requirePermission('vi
     const archives = await AnalyticsMonthlyArchive.find({}).sort({ month: -1 }).limit(limit).lean();
     res.json({ archives, previousMonth: previousClosedAnalyticsMonth() });
   } catch (err) {
-    res.status(500).json({ message: 'تعذر تحميل أرشيف التقارير', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر تحميل أرشيف التقارير' }));
   }
 });
 
@@ -2818,7 +3156,8 @@ app.post('/api/admin/analytics/archives/ensure-previous', requireAdminAuth, requ
     const archive = await buildMonthlyAnalyticsArchive(month);
     res.json({ success: true, archive });
   } catch (err) {
-    res.status(400).json({ message: err.message || 'تعذر أرشفة الشهر السابق' });
+    console.error('[route-error]', err);
+    res.status(400).json({ message: safeMsg(err, 'تعذر أرشفة الشهر السابق') });
   }
 });
 
@@ -2829,7 +3168,8 @@ app.post('/api/admin/analytics/archives/:month', requireAdminAuth, requirePermis
     await logActivity('أرشفة تقرير شهري', `تم إنشاء/تحديث أرشيف ${archive.month}`, req.adminUser?.username || 'نظام');
     res.json({ success: true, archive });
   } catch (err) {
-    res.status(400).json({ message: err.message || 'تعذر إنشاء الأرشيف' });
+    console.error('[route-error]', err);
+    res.status(400).json({ message: safeMsg(err, 'تعذر إنشاء الأرشيف') });
   }
 });
 
@@ -2842,48 +3182,54 @@ app.get('/api/admin/analytics/archives/:month', requireAdminAuth, requirePermiss
     if (!archive) return res.status(404).json({ message: 'هذا الشهر غير موجود في الأرشيف بعد' });
     res.json(archive);
   } catch (err) {
-    res.status(500).json({ message: 'تعذر فتح الأرشيف', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر فتح الأرشيف' }));
   }
 });
 
-app.post('/api/analytics/track', async (req, res) => {
-  await ensureDBConnection();
-  try {
-    const { type, productId, productTitle, page } = req.body;
-    const doc = await getOrCreateAnalytics();
-    
-    if (type === 'page_visit') {
-      doc.total_visits = (doc.total_visits || 0) + 1;
-      const pName = page || 'index.html';
-      const pVisits = { ...doc.page_visits };
-      pVisits[pName] = (pVisits[pName] || 0) + 1;
-      doc.page_visits = pVisits;
+// H5: CSP violation reports (Report-Only policy in vercel.json). Logged to the Vercel logs only, truncated, no storage.
+app.post('/api/csp-report', publicWriteLimiter, express.json({ type: () => true, limit: '20kb' }), (req, res) => {
+  try { console.warn('CSP-REPORT', JSON.stringify(req.body || {}).slice(0, 600)); } catch (_) {}
+  res.status(204).end();
+});
 
+app.post('/api/analytics/track', publicWriteLimiter, async (req, res) => {
+  try {
+    await ensureDBConnection();
+    const body = req.body || {};
+    const type = String(body.type || '');
+    const doc = await getOrCreateAnalytics();
+
+    if (type === 'page_visit') {
+      const page = String(body.page || 'index.html');
+      if (!/^[a-zA-Z0-9_./-]{1,80}$/.test(page) || page.includes('..')) return res.status(400).json({ message: 'invalid page' });
+      const pVisits = { ...(doc.page_visits || {}) };
+      if (!(page in pVisits) && Object.keys(pVisits).length >= MAX_ANALYTICS_KEYS) return res.json({ success: true, ignored: true });
+      doc.total_visits = (doc.total_visits || 0) + 1;
+      pVisits[page] = (pVisits[page] || 0) + 1;
+      doc.page_visits = pVisits;
       const today = new Date().toISOString().split('T')[0];
-      const dVisits = { ...doc.daily_visits };
+      const dVisits = { ...(doc.daily_visits || {}) };
       dVisits[today] = (dVisits[today] || 0) + 1;
       doc.daily_visits = dVisits;
-    } else if (type && productId) {
+    } else if (ANALYTICS_PRODUCT_TYPES.has(type)) {
+      const productId = String(body.productId || '');
+      if (!/^[a-f0-9]{24}$/.test(productId)) return res.status(400).json({ message: 'invalid productId' });
+      const productTitle = sanitizePlainText(body.productTitle, 200);
       const currentMap = { ...(doc[type] || {}) };
-      if (!currentMap[productId]) {
-        currentMap[productId] = { count: 0, title: productTitle || 'Unknown' };
-      }
+      if (!currentMap[productId] && Object.keys(currentMap).length >= MAX_ANALYTICS_KEYS) return res.json({ success: true, ignored: true });
+      if (!currentMap[productId]) currentMap[productId] = { count: 0, title: productTitle || 'Unknown' };
       currentMap[productId].count++;
       currentMap[productId].title = productTitle || currentMap[productId].title;
       currentMap[productId].lastDate = new Date().toISOString();
       doc[type] = currentMap;
+    } else {
+      return res.status(400).json({ message: 'invalid type' });
     }
-    
-    doc.markModified('views');
-    doc.markModified('cart_adds');
-    doc.markModified('whatsapp_orders');
-    doc.markModified('page_visits');
-    doc.markModified('daily_visits');
-    
+    doc.markModified('views'); doc.markModified('cart_adds'); doc.markModified('whatsapp_orders'); doc.markModified('page_visits'); doc.markModified('daily_visits');
     await doc.save();
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في تسجيل الإحصائية', error: err.message });
+    res.status(500).json({ message: 'خطأ في تسجيل الإحصائية' });
   }
 });
 
@@ -2906,29 +3252,29 @@ app.post('/api/analytics/reset', requireAdminAuth, requirePermission('view_repor
     }
     res.json({ success: true, message: 'تم تصفير الإحصائيات' });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في تصفير الإحصائيات', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ في تصفير الإحصائيات' }));
   }
 });
 
 app.post('/api/analytics/visitor', publicWriteLimiter, async (req, res) => {
   try {
-    await ensureDBConnection(); const body = req.body || {}; const visitorId = sanitizePlainText(body.visitorId, 120); const sessionId = sanitizePlainText(body.sessionId, 140);
+    await ensureDBConnection(); const body = cleanVisitorBody(req.body || {}); const visitorId = sanitizePlainText(body.visitorId, 120); const sessionId = sanitizePlainText(body.sessionId, 140);
     if (!visitorId || !sessionId) return res.status(400).json({ message: 'visitorId and sessionId required' });
-    const rawIp = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim(); const geo = readGeoFromRequest(req); const attr = classifyTrafficSource(body); const now = new Date();
-    const referrer = String(body.referrer || '').slice(0, 1000); const landingPage = String(body.landingPage || body.page || '/').slice(0, 500);
+    const rawIp = getClientIp(req); const geo = readGeoFromRequest(req); const attr = classifyTrafficSource(body); const now = new Date();
+    const referrer = body.referrer; const landingPage = body.landingPage;
     const visitor = await Visitor.findOne({ visitorId }); const sessionExists = await VisitorSession.exists({ sessionId }); const isNew = !visitor;
-    const update = { ip: rawIp, location: geo.location || sanitizePlainText(body.location,120), country: geo.country, city: geo.city, device: sanitizePlainText(body.device,140), deviceType: sanitizePlainText(body.deviceType,40), browser: sanitizePlainText(body.browser,60), os: sanitizePlainText(body.os,60), language: sanitizePlainText(body.language,30), screen: sanitizePlainText(body.screen,40), timezone: sanitizePlainText(body.timezone,80), referrer, utmSource: sanitizePlainText(body.utmSource,80), utmMedium: sanitizePlainText(body.utmMedium,80), utmCampaign: sanitizePlainText(body.utmCampaign,120), utmContent: sanitizePlainText(body.utmContent,120), utmTerm: sanitizePlainText(body.utmTerm,120), shareSource: sanitizePlainText(body.shareSource,50), source: attr.source, medium: attr.medium, lastLandingPage: landingPage, lastPage: String(body.page || landingPage).slice(0,500), lastSeenAt: now, timestamp: now, visitCount: Number(visitor?.visitCount || 0) + 1 };
+    const update = { ip: rawIp, location: geo.location || sanitizePlainText(body.location,120), country: geo.country, city: geo.city, device: sanitizePlainText(body.device,140), deviceType: sanitizePlainText(body.deviceType,40), browser: sanitizePlainText(body.browser,60), os: sanitizePlainText(body.os,60), language: sanitizePlainText(body.language,30), screen: sanitizePlainText(body.screen,40), timezone: sanitizePlainText(body.timezone,80), referrer, utmSource: sanitizePlainText(body.utmSource,80), utmMedium: sanitizePlainText(body.utmMedium,80), utmCampaign: sanitizePlainText(body.utmCampaign,120), utmContent: sanitizePlainText(body.utmContent,120), utmTerm: sanitizePlainText(body.utmTerm,120), shareSource: sanitizePlainText(body.shareSource,50), source: attr.source, medium: attr.medium, lastLandingPage: landingPage, lastPage: body.page || landingPage, lastSeenAt: now, timestamp: now, visitCount: Number(visitor?.visitCount || 0) + 1 };
     if (isNew) Object.assign(update,{ firstSource: attr.source, firstReferrer: referrer, firstLandingPage: landingPage, firstSeenAt: now, sessionCount: 1 }); else if (!sessionExists) update.sessionCount = Number(visitor.sessionCount || 0) + 1;
     await Visitor.findOneAndUpdate({ visitorId }, { $set: update }, { upsert: true, new: true, setDefaultsOnInsert: true });
-    await VisitorSession.findOneAndUpdate({ sessionId }, { $setOnInsert: { sessionId, visitorId, startedAt: now, entryPage: landingPage, source: attr.source, medium: attr.medium, referrer, utmSource: body.utmSource || '', utmMedium: body.utmMedium || '', utmCampaign: body.utmCampaign || '', utmContent: body.utmContent || '', utmTerm: body.utmTerm || '', shareSource: body.shareSource || '', ip: rawIp, location: geo.location || '', country: geo.country, city: geo.city, device: body.device || '', deviceType: body.deviceType || '', browser: body.browser || '', os: body.os || '', language: body.language || '', screen: body.screen || '', timezone: body.timezone || '' }, $set: { exitPage: String(body.page || landingPage).slice(0,500), lastSeenAt: now }, ...(sessionExists ? { $inc: { pageCount: 1 } } : {}) }, { upsert: true, new: true });
+    await VisitorSession.findOneAndUpdate({ sessionId }, { $setOnInsert: { sessionId, visitorId, startedAt: now, entryPage: landingPage, source: attr.source, medium: attr.medium, referrer, utmSource: body.utmSource || '', utmMedium: body.utmMedium || '', utmCampaign: body.utmCampaign || '', utmContent: body.utmContent || '', utmTerm: body.utmTerm || '', shareSource: body.shareSource || '', ip: rawIp, location: geo.location || '', country: geo.country, city: geo.city, device: body.device || '', deviceType: body.deviceType || '', browser: body.browser || '', os: body.os || '', language: body.language || '', screen: body.screen || '', timezone: body.timezone || '' }, $set: { exitPage: body.page || landingPage, lastSeenAt: now }, ...(sessionExists ? { $inc: { pageCount: 1 } } : {}) }, { upsert: true, new: true });
     res.json({ success: true, source: attr.source, medium: attr.medium });
-  } catch (err) { res.status(500).json({ message: 'Error tracking visitor', error: err.message }); }
+  } catch (err) { res.status(500).json({ message: 'Error tracking visitor' }); }
 });
 
 app.post('/api/analytics/session-ping', publicWriteLimiter, async (req,res)=>{
   try{
     await ensureDBConnection();const visitorId=sanitizePlainText(req.body?.visitorId,120),sessionId=sanitizePlainText(req.body?.sessionId,140);if(!visitorId||!sessionId)return res.status(400).json({message:'missing session'});
-    const now=new Date();const page=String(req.body?.page||'').slice(0,500);const delta=Math.max(0,Math.min(60,Number(req.body?.activeSecondsDelta)||0));
+    const now=new Date();const page=sanitizePlainText(req.body?.page,500);const delta=Math.max(0,Math.min(60,Number(req.body?.activeSecondsDelta)||0));
     await Promise.all([Visitor.updateOne({visitorId},{$set:{lastSeenAt:now,lastPage:page||undefined}}),VisitorSession.updateOne({sessionId,visitorId},{$set:{lastSeenAt:now,exitPage:page||undefined},$inc:{activeSeconds:delta}})]);
     res.json({success:true});
   }catch(err){res.status(500).json({message:'ping failed'});}
@@ -2948,7 +3294,7 @@ app.get('/api/analytics/visitors', requireAdminAuth, requirePermission('view_rep
       Visitor.aggregate([{ $match:q },{ $group:{_id:'$source',count:{$sum:1}}},{ $sort:{count:-1}},{ $limit:30}])
     ]);
     res.json({visitors,uniqueCount,page,limit,pages:Math.max(1,Math.ceil(uniqueCount/limit)),sources:sourceAgg.map(x=>({source:x._id||'Direct',count:x.count}))});
-  } catch(err){res.status(500).json({message:'Error fetching visitors',error:err.message});}
+  } catch(err){(console.error('[route-error]', err), res.status(500).json({ message: 'Error fetching visitors' }));}
 });
 app.get('/api/analytics/sessions', requireAdminAuth, requirePermission('view_reports'), async (req,res)=>{
   try{
@@ -2957,7 +3303,7 @@ app.get('/api/analytics/sessions', requireAdminAuth, requirePermission('view_rep
     const from=parseOptionalDate(req.query.from),to=parseOptionalDate(req.query.to);if(from||to){q.startedAt={};if(from)q.startedAt.$gte=from;if(to){const end=new Date(to);if(String(req.query.to||'').length<=10)end.setHours(23,59,59,999);q.startedAt.$lte=end;}}
     const [sessions,total]=await Promise.all([VisitorSession.find(q).sort({startedAt:-1}).skip(skip).limit(limit).lean(),VisitorSession.countDocuments(q)]);
     res.json({sessions,total,page,limit,pages:Math.max(1,Math.ceil(total/limit))});
-  }catch(err){res.status(500).json({message:'Error fetching sessions',error:err.message});}
+  }catch(err){(console.error('[route-error]', err), res.status(500).json({ message: 'Error fetching sessions' }));}
 });
 
 // V9 — detailed visitor journey for authorized admins only.
@@ -3050,7 +3396,7 @@ app.get('/api/admin/dashboard', requireAdminAuth, requirePermission('view_report
     });
   } catch (err) {
     console.error('ADMIN DASHBOARD ERROR:', err);
-    res.status(500).json({ message: 'تعذر تحميل لوحة المتابعة', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر تحميل لوحة المتابعة' }));
   }
 });
 
@@ -3130,7 +3476,7 @@ app.get('/api/admin/orders', requireAdminAuth, requirePermission('manage_orders'
     ]);
     res.json({ orders, total, page, pages: Math.max(1, Math.ceil(total / limit)), limit });
   } catch (err) {
-    res.status(500).json({ message: 'تعذر تحميل الطلبات', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر تحميل الطلبات' }));
   }
 });
 
@@ -3157,7 +3503,7 @@ app.put('/api/admin/orders/:orderId/status', requireAdminAuth, requirePermission
     await logActivity('تحديث طلب', `تم تغيير حالة الطلب ${order.orderNumber} من ${previousStatus} إلى ${status}`, req.adminUser.username);
     res.json({ success: true, order });
   } catch (err) {
-    res.status(500).json({ message: 'تعذر تحديث حالة الطلب', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر تحديث حالة الطلب' }));
   }
 });
 
@@ -3319,7 +3665,7 @@ app.put('/api/admin/products/:id/missing-image', requireAdminAuth, requirePermis
     return res.json({ success: true, product: updated });
   } catch (err) {
     console.error('Missing product image upload error:', err);
-    return res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : 'تعذر رفع صورة المنتج. جرّب مرة أخرى.' });
+    return res.status(err.statusCode || 500).json({ message: safeMsg(err, 'تعذر رفع صورة المنتج. جرّب مرة أخرى.') });
   } finally {
     // If the DB edit failed, clean the newly uploaded Cloudinary file so it does not leak storage.
     if (uploadedPublicId && !savedToDb) {
@@ -3369,45 +3715,61 @@ app.get('/api/admin/media', requireAdminAuth, requirePermission('manage_media'),
       media: media.slice(0, 1500)
     });
   } catch (err) {
-    res.status(500).json({ message: 'تعذر تحميل مركز الصور', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر تحميل مركز الصور' }));
   }
 });
 
+// H4: failures are counted per (username + IP). The same generic answers are used for unknown users, wrong passwords and
+// throttled pairs so usernames cannot be enumerated, and one attacker IP can never lock the real owner out.
+const LOGIN_PAIR_MAX_FAILURES = 5, LOGIN_PAIR_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_ACCOUNT_SOFT_LIMIT = 20, LOGIN_ACCOUNT_WINDOW_MS = 60 * 60 * 1000;
+const LOGIN_FAILED_MESSAGE = 'اسم المستخدم أو كلمة المرور غير صحيحة';
+const LOGIN_THROTTLED_MESSAGE = 'محاولات كثيرة، حاول مرة أخرى لاحقاً';
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));   // so unknown users cost the same scrypt time
+
 app.post('/api/admin/login', loginLimiter, async (req, res) => {
-  await ensureDBConnection();
   try {
+    await ensureDBConnection();
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
-    const user = await AdminUser.findOne({ username });
-    if (user?.lockedUntil && new Date(user.lockedUntil) > new Date()) {
-      const mins = Math.max(1, Math.ceil((new Date(user.lockedUntil).getTime() - Date.now()) / 60000));
-      return res.status(429).json({ message: `تم قفل الحساب مؤقتاً. حاول بعد ${mins} دقيقة.` });
-    }
-    if (!user || !verifyPassword(user.password, password)) {
-      if (user) {
-        user.failedLoginCount = Number(user.failedLoginCount || 0) + 1;
-        if (user.failedLoginCount >= 5) { user.lockedUntil = new Date(Date.now() + 15 * 60 * 1000); user.failedLoginCount = 0; }
-        await user.save().catch(() => null);
-      }
-      return res.status(401).json({ message: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
+    const ip = getClientIp(req) || 'unknown';
+    const normUser = username.toLowerCase().slice(0, 80);
+    const pairKey = `login-fail:${normUser}:${ip}`, accountKey = `login-fail-all:${normUser}`;
+    let pairFails = 0, accountFails = 0;
+    try { [pairFails, accountFails] = await Promise.all([rateLimitPeek(pairKey), rateLimitPeek(accountKey)]); } catch (_) {}
+    if (pairFails >= LOGIN_PAIR_MAX_FAILURES) return res.status(429).json({ message: LOGIN_THROTTLED_MESSAGE });
+    if (accountFails >= LOGIN_ACCOUNT_SOFT_LIMIT) await new Promise(r => setTimeout(r, 2000));   // global per-account threshold only slows things down
+    const user = username ? await AdminUser.findOne({ username }) : null;
+    const passwordOk = user ? verifyPassword(user.password, password) : (verifyPassword(DUMMY_PASSWORD_HASH, password), false);
+    if (!passwordOk) {
+      try {
+        const pairHit = await rateLimitHit(pairKey, LOGIN_PAIR_WINDOW_MS);
+        if (pairHit.count === LOGIN_PAIR_MAX_FAILURES) sendSecurityAlert('5 محاولات دخول فاشلة', `الحساب "${normUser.slice(0, 40)}" من IP ${ip}`);
+        const acc = await rateLimitHit(accountKey, LOGIN_ACCOUNT_WINDOW_MS);
+        if (acc.count === LOGIN_ACCOUNT_SOFT_LIMIT) sendSecurityAlert('محاولات دخول فاشلة كثيرة', `الحساب "${normUser.slice(0, 40)}" وصل ${LOGIN_ACCOUNT_SOFT_LIMIT} محاولة فاشلة خلال ساعة (آخر IP: ${ip})`);
+      } catch (_) {}
+      if (user) await logActivity('فشل تسجيل دخول', `محاولة دخول فاشلة من ${ip}`, user.username);
+      return res.status(401).json({ message: LOGIN_FAILED_MESSAGE });
     }
 
-    if (!String(user.password || '').startsWith('scrypt$')) user.password = hashPassword(password);
     user.failedLoginCount = 0; user.lockedUntil = null;
     await user.save();
 
     const safeUser = { id: user._id, username: user.username, role: user.role, roleKey: user.roleKey || 'custom', permissions: user.permissions, totpEnabled: Boolean(user.totpEnabled) };
     if (user.totpEnabled && user.totpSecret) {
-      const tempToken = jwt.sign({ sub: user._id.toString(), purpose: 'mfa-login' }, getJwtSecret(), { expiresIn: '5m' });
+      const nonce = crypto.randomBytes(24).toString('hex');
+      await MfaTicket.create({ nonce, userId: user._id, expiresAt: new Date(Date.now() + 5 * 60 * 1000) });
+      const tempToken = jwt.sign({ sub: user._id.toString(), purpose: 'mfa-login', nonce }, getJwtSecret(), { expiresIn: '5m' });
       return res.json({ message: 'مطلوب رمز التحقق', mfaRequired: true, tempToken, user: safeUser });
     }
 
     const session = await createAdminSession(user, req); user.lastLoginAt = new Date(); await user.save();
     await logActivity('تسجيل دخول', `تم تسجيل الدخول من ${describeAdminDevice(req)} - ${getClientIp(req) || 'IP غير معروف'}`, user.username);
-    res.json({ message: 'تم تسجيل الدخول بنجاح', token: session.token, expiresAt: session.expiresAt, user: safeUser });
+    res.json({ message: 'تم تسجيل الدخول بنجاح', token: session.token, expiresAt: session.expiresAt, user: safeUser, mfaSetupRequired: mfaSetupRequired(user) });
   } catch (err) {
-    const status = /JWT_SECRET/.test(err.message) ? 503 : 500;
-    res.status(status).json({ message: err.message || 'خطأ أثناء تسجيل الدخول' });
+    console.error('POST /api/admin/login', err);
+    const status = /JWT_SECRET/.test(String(err && err.message)) ? 503 : 500;
+    res.status(status).json({ message: status === 503 ? 'الخدمة غير متاحة حالياً' : 'خطأ أثناء تسجيل الدخول' });
   }
 });
 
@@ -3415,9 +3777,27 @@ app.post('/api/admin/login/2fa', loginLimiter, async (req, res) => {
   try {
     await ensureDBConnection();
     const payload = jwt.verify(String(req.body?.tempToken || ''), getJwtSecret());
-    if (payload.purpose !== 'mfa-login') return res.status(401).json({ message: 'طلب التحقق غير صالح' });
+    if (payload.purpose !== 'mfa-login' || !payload.nonce || !payload.sub) return res.status(401).json({ message: 'طلب التحقق غير صالح' });
+    const ticket = await MfaTicket.findOne({ nonce: String(payload.nonce), userId: payload.sub, usedAt: null, expiresAt: { $gt: new Date() } });
+    if (!ticket) return res.status(401).json({ message: 'انتهى طلب التحقق أو أصبح غير صالح' });
     const user = await AdminUser.findById(payload.sub);
-    if (!user || !user.totpEnabled || !verifyTotp(user.totpSecret, req.body?.code)) return res.status(401).json({ message: 'رمز التحقق غير صحيح' });
+    if (!user || !user.totpEnabled) return res.status(401).json({ message: 'رمز التحقق غير صحيح' });
+    if (user.totpLockedUntil && new Date(user.totpLockedUntil) > new Date()) {
+      const mins = Math.max(1, Math.ceil((new Date(user.totpLockedUntil).getTime() - Date.now()) / 60000));
+      return res.status(429).json({ message: `تم قفل التحقق مؤقتاً. حاول بعد ${mins} دقيقة.` });
+    }
+    if (!verifyTotp(user.totpSecret, req.body?.code)) {
+      // Count wrong codes per user; lock for 15 minutes after 5 failures (same policy as passwords).
+      const failures = Number(user.totpFailedCount || 0) + 1;
+      const patch = failures >= 5 ? { totpFailedCount: 0, totpLockedUntil: new Date(Date.now() + 15 * 60 * 1000) } : { totpFailedCount: failures };
+      await AdminUser.updateOne({ _id: user._id }, { $set: patch }).catch(() => null);
+      await logActivity('فشل رمز 2FA', `رمز تحقق خاطئ من ${getClientIp(req) || 'IP غير معروف'}`, user.username);
+      return res.status(401).json({ message: 'رمز التحقق غير صحيح' });
+    }
+    // Single-use: atomically claim the ticket; a replayed temp token finds it already used.
+    const claimed = await MfaTicket.findOneAndUpdate({ _id: ticket._id, usedAt: null }, { $set: { usedAt: new Date() } });
+    if (!claimed) return res.status(401).json({ message: 'انتهى طلب التحقق أو أصبح غير صالح' });
+    await AdminUser.updateOne({ _id: user._id }, { $set: { totpFailedCount: 0, totpLockedUntil: null } });
     const session = await createAdminSession(user, req); user.lastLoginAt = new Date(); await user.save();
     await logActivity('تسجيل دخول 2FA', `تم تسجيل الدخول الآمن من ${describeAdminDevice(req)} - ${getClientIp(req) || 'IP غير معروف'}`, user.username);
     res.json({ message: 'تم تسجيل الدخول بنجاح', token: session.token, expiresAt: session.expiresAt, user: { id:user._id, username:user.username, role:user.role, roleKey:user.roleKey || 'custom', permissions:user.permissions, totpEnabled:true } });
@@ -3432,7 +3812,8 @@ app.get('/api/admin/me', requireAdminAuth, async (req, res) => {
       role: req.adminUser.role,
       permissions: req.adminUser.permissions,
       roleKey: req.adminUser.roleKey || 'custom',
-      totpEnabled: Boolean(req.adminUser.totpEnabled)
+      totpEnabled: Boolean(req.adminUser.totpEnabled),
+      mfaSetupRequired: mfaSetupRequired(req.adminUser)
     }
   });
 });
@@ -3451,7 +3832,7 @@ app.get('/api/admin/users', requireAdminAuth, requirePermission('manage_users'),
     }));
     res.json(mappedUsers);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في جلب المستخدمين', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ في جلب المستخدمين' }));
   }
 });
 
@@ -3473,80 +3854,137 @@ app.get('/api/admin/logs', requireAdminAuth, requirePermission('view_reports'), 
     const logs = await ActivityLog.find(query).sort({ timestamp: -1 }).limit(limit).lean();
     res.json(logs);
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في جلب السجل', error: err.message });
+    (console.error('[route-error]', err), res.status(500).json({ message: 'خطأ في جلب السجل' }));
   }
 });
 
 app.post('/api/admin/users', requireAdminAuth, requirePermission('manage_users'), async (req, res) => {
   try {
-    const { username, password, role, roleKey, permissions } = req.body;
-    const existing = await AdminUser.findOne({ username });
-    if (existing) return res.status(400).json({ message: 'اسم المستخدم موجود بالفعل' });
-    
+    const { username, password, role, roleKey, permissions } = req.body || {};
     if (!username || !password) return res.status(400).json({ message: 'اسم المستخدم وكلمة المرور مطلوبان' });
+    if (!isValidAdminUsername(username)) return res.status(400).json({ message: 'اسم المستخدم غير صالح' });
+    if (String(password).length < MIN_ADMIN_PASSWORD_LENGTH) return res.status(400).json({ message: `كلمة المرور يجب ألا تقل عن ${MIN_ADMIN_PASSWORD_LENGTH} أحرف` });
+    const existing = await AdminUser.findOne({ username: String(username).trim() });
+    if (existing) return res.status(400).json({ message: 'اسم المستخدم موجود بالفعل' });
     const safePermissions = normalizePermissions(permissions);
     if (safePermissions.length === 0) return res.status(400).json({ message: 'يجب اختيار صلاحية واحدة صحيحة على الأقل' });
+    // Only a user who already has 'all' may grant 'all' (or any permission they do not hold).
+    if (cannotGrant(req.adminUser, safePermissions)) return res.status(403).json({ message: 'ليس لديك صلاحية لمنح هذه الصلاحيات' });
     const safeRoleKey = safePermissions.includes('all') ? 'owner' : normalizeRoleKey(roleKey);
     const safeRole = ADMIN_ROLE_LABELS[safeRoleKey] || (safePermissions.includes('all') ? 'المالك' : 'مخصص');
     const newUser = new AdminUser({ username: String(username).trim(), password: hashPassword(password), role: safeRole, roleKey: safeRoleKey, permissions: safePermissions });
     await newUser.save();
-    await logActivity('إضافة مستخدم', `تم إضافة مستخدم جديد بصلاحيات الإدارة: ${username}`, req.adminUser.username);
+    await logActivity('إضافة مستخدم', `تم إضافة مستخدم جديد بصلاحيات الإدارة: ${newUser.username} — IP ${getClientIp(req)}`, req.adminUser.username);
+    sendSecurityAlert('إضافة مستخدم إدارة', `${req.adminUser.username} أضاف ${newUser.username} (${newUser.permissions.join(', ')}) من ${getClientIp(req)}`);
     res.status(201).json({ id: newUser._id, username: newUser.username, role: newUser.role, roleKey: newUser.roleKey, permissions: newUser.permissions, totpEnabled: Boolean(newUser.totpEnabled) });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في إضافة المستخدم', error: err.message });
+    console.error('POST /api/admin/users', err);
+    res.status(500).json({ message: 'خطأ في إضافة المستخدم' });
   }
 });
 
 app.put('/api/admin/users/:id', requireAdminAuth, requireSelfOrPermission('manage_users'), async (req, res) => {
   try {
-    const { username, password, role, roleKey, permissions } = req.body;
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: 'معرّف المستخدم غير صالح' });
+    const { username, password, currentPassword, role, roleKey, permissions } = req.body || {};
+    const target = await AdminUser.findById(req.params.id);
+    if (!target) return res.status(404).json({ message: 'المستخدم غير موجود' });
+    const isSelf = String(req.adminUser._id) === String(target._id);
+    const actorIsFull = hasAllPermission(req.adminUser);
+    const canManageUsers = actorIsFull || permsOf(req.adminUser).includes('manage_users');
+    const deny = (message = 'ليس لديك صلاحية لتنفيذ هذا الإجراء') => res.status(403).json({ message });
+
+    // Owners (permission 'all') can only be edited by themselves or by another full admin.
+    if (hasAllPermission(target) && !actorIsFull && !isSelf) return deny();
+
     const updateData = {};
-    const isSelf = String(req.adminUser._id) === String(req.params.id);
-    const actorPermissions = Array.isArray(req.adminUser.permissions) ? req.adminUser.permissions : [];
-    const canManageUsers = actorPermissions.includes('all') || actorPermissions.includes('manage_users');
+    let revokeAll = false, revokeOthers = false;
 
-    if (username !== undefined && String(username).trim() !== '') updateData.username = String(username).trim();
-    if (password && String(password).trim() !== '') updateData.password = hashPassword(password);
-
-    // المستخدم العادي يستطيع تعديل بيانات دخوله فقط، ولا يستطيع منح نفسه صلاحيات إضافية.
-    if ((role !== undefined || roleKey !== undefined || permissions !== undefined) && !canManageUsers) {
-      return res.status(403).json({ message: 'لا يمكنك تعديل دورك أو صلاحياتك بنفسك' });
+    if (username !== undefined && String(username).trim() !== '' && String(username).trim() !== target.username) {
+      if (!isValidAdminUsername(username)) return res.status(400).json({ message: 'اسم المستخدم غير صالح' });
+      if (await AdminUser.exists({ username: String(username).trim(), _id: { $ne: target._id } })) return res.status(400).json({ message: 'اسم المستخدم موجود بالفعل' });
+      updateData.username = String(username).trim();
     }
-    if (canManageUsers && permissions !== undefined) {
-      const safePermissions = normalizePermissions(permissions);
-      if (safePermissions.length === 0) return res.status(400).json({ message: 'يجب اختيار صلاحية واحدة صحيحة على الأقل' });
-      updateData.permissions = safePermissions;
-      updateData.roleKey = safePermissions.includes('all') ? 'owner' : normalizeRoleKey(roleKey);
-      updateData.role = ADMIN_ROLE_LABELS[updateData.roleKey] || 'مخصص';
-    } else if (canManageUsers && (role !== undefined || roleKey !== undefined)) {
-      updateData.roleKey = normalizeRoleKey(roleKey);
-      updateData.role = ADMIN_ROLE_LABELS[updateData.roleKey] || sanitizePlainText(role, 50) || 'مخصص';
+
+    if (password && String(password).trim() !== '') {
+      if (String(password).length < MIN_ADMIN_PASSWORD_LENGTH) return res.status(400).json({ message: `كلمة المرور يجب ألا تقل عن ${MIN_ADMIN_PASSWORD_LENGTH} أحرف` });
+      if (isSelf) {
+        if (!currentPassword || !verifyPassword(target.password, currentPassword)) return deny('كلمة المرور الحالية غير صحيحة');
+        revokeOthers = true;
+      } else {
+        // Changing someone else's password requires 'all'.
+        if (!actorIsFull) return deny();
+        revokeAll = true;
+      }
+      updateData.password = hashPassword(password);
+    }
+
+    if (role !== undefined || roleKey !== undefined || permissions !== undefined) {
+      if (!canManageUsers) return deny('لا يمكنك تعديل دورك أو صلاحياتك بنفسك');
+      const safePermissions = permissions !== undefined ? normalizePermissions(permissions) : null;
+      if (safePermissions && safePermissions.length === 0) return res.status(400).json({ message: 'يجب اختيار صلاحية واحدة صحيحة على الأقل' });
+      if (isSelf) {
+        // A user may never change their own role or permissions (even with manage_users). Re-sending the same values is a no-op.
+        const same = (!safePermissions || [...safePermissions].sort().join() === [...permsOf(target)].sort().join()) &&
+                     (roleKey === undefined || normalizeRoleKey(roleKey) === (target.roleKey || 'custom'));
+        if (!same) return deny('لا يمكنك تعديل دورك أو صلاحياتك بنفسك');
+      } else if (safePermissions) {
+        if (cannotGrant(req.adminUser, safePermissions)) return deny('ليس لديك صلاحية لمنح هذه الصلاحيات');
+        if (hasAllPermission(target) && !safePermissions.includes('all')) {
+          const otherFull = await AdminUser.countDocuments({ permissions: 'all', _id: { $ne: target._id } });
+          if (otherFull < 1) return res.status(400).json({ message: 'لا يمكن إزالة صلاحيات آخر مدير كامل الصلاحيات' });
+        }
+        updateData.permissions = safePermissions;
+        updateData.roleKey = safePermissions.includes('all') ? 'owner' : normalizeRoleKey(roleKey);
+        updateData.role = ADMIN_ROLE_LABELS[updateData.roleKey] || 'مخصص';
+        if ([...safePermissions].sort().join() !== [...permsOf(target)].sort().join()) revokeAll = true;
+      } else {
+        const newKey = normalizeRoleKey(roleKey);
+        if (newKey === 'owner' && !hasAllPermission(target)) return deny();
+        updateData.roleKey = newKey;
+        updateData.role = ADMIN_ROLE_LABELS[newKey] || sanitizePlainText(role, 50) || 'مخصص';
+      }
+    }
+
+    if (!Object.keys(updateData).length) {
+      return res.json({ id: target._id, username: target.username, role: target.role, roleKey: target.roleKey, permissions: target.permissions, totpEnabled: Boolean(target.totpEnabled) });
     }
     const updated = await AdminUser.findByIdAndUpdate(req.params.id, updateData, { new: true });
     if (!updated) return res.status(404).json({ message: 'المستخدم غير موجود' });
-    await logActivity('تعديل مستخدم', `تم تعديل بيانات أو صلاحيات المستخدم: ${updated.username}`, req.adminUser.username);
+    // Password / permission change ends the user's sessions (self password change keeps only the current one).
+    if (revokeAll) await revokeAdminSessions(target._id);
+    else if (revokeOthers) await revokeAdminSessions(target._id, req.adminJwt?.jti || '');
+    await logActivity('تعديل مستخدم', `تم تعديل بيانات أو صلاحيات المستخدم: ${updated.username}${updateData.permissions ? ' (تغيير صلاحيات)' : ''}${updateData.password ? ' (تغيير كلمة مرور)' : ''} — IP ${getClientIp(req)}`, req.adminUser.username);
+    if (updateData.permissions || updateData.password) sendSecurityAlert('تغيير صلاحيات أو كلمة مرور مستخدم', `${req.adminUser.username} عدّل ${updated.username}${updateData.permissions ? ' (صلاحيات)' : ''}${updateData.password ? ' (كلمة مرور)' : ''} من ${getClientIp(req)}`);
     res.json({ id: updated._id, username: updated.username, role: updated.role, roleKey: updated.roleKey, permissions: updated.permissions, totpEnabled: Boolean(updated.totpEnabled) });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في تعديل المستخدم', error: err.message });
+    console.error('PUT /api/admin/users/:id', err);
+    res.status(500).json({ message: 'خطأ في تعديل المستخدم' });
   }
 });
 
 app.delete('/api/admin/users/:id', requireAdminAuth, requirePermission('manage_users'), async (req, res) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: 'معرّف المستخدم غير صالح' });
     if (String(req.adminUser._id) === String(req.params.id)) {
       return res.status(400).json({ message: 'لا يمكن حذف حسابك الحالي أثناء تسجيل الدخول به' });
     }
     const user = await AdminUser.findById(req.params.id);
     if (!user) return res.status(404).json({ message: 'المستخدم غير موجود' });
-    if (Array.isArray(user.permissions) && user.permissions.includes('all')) {
+    if (hasAllPermission(user)) {
+      if (!hasAllPermission(req.adminUser)) return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء' });
       const fullAdmins = await AdminUser.countDocuments({ permissions: 'all' });
       if (fullAdmins <= 1) return res.status(400).json({ message: 'لا يمكن حذف آخر مدير كامل الصلاحيات' });
     }
-    await logActivity('حذف مستخدم', `تم حذف المستخدم: ${user.username}`, req.adminUser.username);
+    await logActivity('حذف مستخدم', `تم حذف المستخدم: ${user.username} — IP ${getClientIp(req)}`, req.adminUser.username);
+    sendSecurityAlert('حذف مستخدم إدارة', `${req.adminUser.username} حذف ${user.username} من ${getClientIp(req)}`);
+    await revokeAdminSessions(user._id);
     await AdminUser.findByIdAndDelete(req.params.id);
+    await AdminSession.deleteMany({ userId: user._id });
     res.json({ success: true, message: 'تم حذف المستخدم بنجاح' });
   } catch (err) {
-    res.status(500).json({ message: 'خطأ في حذف المستخدم', error: err.message });
+    console.error('DELETE /api/admin/users/:id', err);
+    res.status(500).json({ message: 'خطأ في حذف المستخدم' });
   }
 });
 
@@ -3566,7 +4004,7 @@ app.post('/api/analytics/event', publicWriteLimiter, async (req,res) => {
     const allowed=new Set(['page_view','product_view','add_to_cart','remove_from_cart','checkout_started','checkout_contact','checkout_quote','order_submitted','order_completed','whatsapp_click','share','search','return_started']);
     const type=sanitizePlainText(body.type,50); if(!visitorId||!sessionId||!allowed.has(type)) return res.status(400).json({message:'invalid event'});
     const session=await VisitorSession.findOne({sessionId}).lean();
-    await VisitorEvent.create({visitorId,sessionId,type,source:session?.source||sanitizePlainText(body.source,80)||'Direct',medium:session?.medium||'',campaign:session?.utmCampaign||sanitizePlainText(body.campaign,120),path:String(body.path||'').slice(0,500),productId:sanitizePlainText(body.productId,120),productTitle:sanitizePlainText(body.productTitle,180),orderNumber:sanitizePlainText(body.orderNumber,80),value:Math.max(0,Number(body.value)||0),metadata:typeof body.metadata==='object'&&body.metadata?body.metadata:{}});
+    await VisitorEvent.create({visitorId,sessionId,type,source:session?.source||safeToken(body.source,80)||'Direct',medium:session?.medium||'',campaign:session?.utmCampaign||safeToken(body.campaign,120),path:sanitizePlainText(body.path,500),productId:sanitizePlainText(body.productId,120),productTitle:sanitizePlainText(body.productTitle,180),orderNumber:sanitizePlainText(body.orderNumber,80),value:Math.max(0,Number(body.value)||0),metadata:sanitizeMetadata(body.metadata)});
     res.json({success:true});
   } catch(err){res.status(500).json({message:'event failed'});}
 });
@@ -3605,7 +4043,7 @@ app.get('/api/admin/v9/overview', requireAdminAuth, requirePermission('view_repo
     const sourceSales={}; for(const o of orders){const ss=sessionByVisitor.get(o.visitorId);const k=ss?.source||'Direct';if(!sourceSales[k])sourceSales[k]={orders:0,revenue:0};sourceSales[k].orders++;sourceSales[k].revenue+=Number(o.total||0);}
     const sources=[...new Set([...Object.keys(visitsBySource),...Object.keys(sourceSales)])].map(source=>({source,visits:visitsBySource[source]||0,orders:sourceSales[source]?.orders||0,revenue:Math.round((sourceSales[source]?.revenue||0)*100)/100,conversion:(visitsBySource[source]||0)?Math.round(((sourceSales[source]?.orders||0)/(visitsBySource[source]||1))*10000)/100:0})).sort((a,b)=>b.revenue-a.revenue||b.visits-a.visits);
     res.json({generatedAt:new Date().toISOString(),kpis:{uniqueVisitors,totalSessions,orders:orders.length,revenue:Math.round(revenue*100)/100,aov:Math.round(aov*100)/100,abandoned:abandoned.length,pendingReturns:returns,conversion:totalSessions?Math.round(orders.length/totalSessions*10000)/100:0},funnel:{pageViews:eventMap.page_view?.sessions||totalSessions,productViews:eventMap.product_view?.sessions||0,addToCart:eventMap.add_to_cart?.sessions||0,checkout:eventMap.checkout_started?.sessions||0,contact:eventMap.checkout_contact?.sessions||0,submittedOrders:eventMap.order_submitted?.count||0,invoicedSales:orders.length,orders:orders.length},sources,topProducts,abandoned:abandoned.slice(0,30),lastBackup});
-  }catch(err){res.status(500).json({message:'تعذر تحميل مركز ذكاء المبيعات',error:err.message});}
+  }catch(err){(console.error('[route-error]', err), res.status(500).json({ message: 'تعذر تحميل مركز ذكاء المبيعات' }));}
 });
 
 app.get('/api/admin/abandoned-carts', requireAdminAuth, requirePermission('manage_orders'), async(req,res)=>{
@@ -3613,21 +4051,21 @@ app.get('/api/admin/abandoned-carts', requireAdminAuth, requirePermission('manag
 });
 app.put('/api/admin/abandoned-carts/:id', requireAdminAuth, requirePermission('manage_orders'), async(req,res)=>{const status=['active','recovered','expired'].includes(req.body?.status)?req.body.status:'active';const doc=await AbandonedCart.findByIdAndUpdate(req.params.id,{status},{new:true});res.json(doc);});
 
-app.post('/api/returns', publicWriteLimiter, async(req,res)=>{
+app.post('/api/returns', trackLimiter, async(req,res)=>{
   try{
     await ensureDBConnection(); const orderNumber=sanitizePlainText(req.body?.orderNumber,80),phone=normalizePhoneNumber(req.body?.phone);if(!orderNumber||!phone)return res.status(400).json({message:'رقم الطلب ورقم الهاتف مطلوبان'});
-    const order=await Order.findOne({orderNumber,customerPhone:phone});if(!order)return res.status(404).json({message:'لم يتم العثور على الطلب بهذه البيانات'});
+    await trackMissDelay(req);const order=await Order.findOne({orderNumber,customerPhone:phone});if(!order){await trackMiss(req);return res.status(404).json({message:'لم يتم العثور على الطلب بهذه البيانات'});}
     if(order.status==='cancelled')return res.status(400).json({message:'لا يمكن إنشاء طلب استرجاع لطلب ملغي'});
     if(!String(order.posInvoiceId||'').trim())return res.status(400).json({message:'لا يمكن طلب استبدال أو استرجاع قبل إنشاء فاتورة البيع من Technology POS'});
     const reason=sanitizePlainText(req.body?.reason,300);if(!reason)return res.status(400).json({message:'سبب الطلب مطلوب'}); const type=req.body?.type==='exchange'?'exchange':'return';
     const requested=Array.isArray(req.body?.items)?req.body.items:[]; const items=(order.items||[]).filter((_,i)=>!requested.length||requested.some(x=>Number(x.index)===i)).map(i=>({title:i.title,variant:i.variant,quantity:i.quantity}));
-    const returnNumber=`RET-${Date.now().toString(36).toUpperCase()}-${Math.floor(1000+Math.random()*9000)}`;
+    const returnNumber=`RET-${Date.now().toString(36).toUpperCase()}-${crypto.randomInt(100000,1000000)}`;
     const doc=await ReturnRequest.create({returnNumber,orderId:order._id,orderNumber:order.orderNumber,customerName:order.customerName,customerPhone:order.customerPhone,type,reason,details:sanitizePlainText(req.body?.details,1000),items,status:'pending',history:[{status:'pending',at:new Date(),note:'تم استلام الطلب من العميل',user:'العميل'}]});
     await VisitorEvent.create({visitorId:order.visitorId||'',sessionId:order.sessionId||'',type:'return_started',orderNumber:order.orderNumber,value:order.total,metadata:{returnNumber,type}}).catch(()=>null);
     res.status(201).json({success:true,returnNumber:doc.returnNumber,status:doc.status});
   }catch(err){res.status(500).json({message:'تعذر إرسال طلب الاستبدال أو الاسترجاع'});}
 });
-app.get('/api/returns/track', publicWriteLimiter, async(req,res)=>{try{const returnNumber=sanitizePlainText(req.query.returnNumber,80),phone=normalizePhoneNumber(req.query.phone);const doc=await ReturnRequest.findOne({returnNumber,customerPhone:phone}).lean();if(!doc)return res.status(404).json({message:'لم يتم العثور على الطلب'});res.json({returnNumber:doc.returnNumber,orderNumber:doc.orderNumber,type:doc.type,status:doc.status,reason:doc.reason,items:doc.items,history:doc.history,createdAt:doc.createdAt});}catch(err){res.status(500).json({message:'تعذر تتبع الطلب'});}});
+app.get('/api/returns/track', trackLimiter, async(req,res)=>{try{await ensureDBConnection();const returnNumber=sanitizePlainText(req.query.returnNumber,80),phone=normalizePhoneNumber(req.query.phone);if(!returnNumber||!phone)return res.status(400).json({message:'رقم الطلب ورقم الهاتف مطلوبان'});await trackMissDelay(req);const doc=await ReturnRequest.findOne({returnNumber,customerPhone:phone}).lean();if(!doc){await trackMiss(req);return res.status(404).json({message:'لم يتم العثور على الطلب بهذه البيانات'});}res.json({returnNumber:doc.returnNumber,orderNumber:doc.orderNumber,type:doc.type,status:doc.status,reason:doc.reason,items:doc.items,history:doc.history,createdAt:doc.createdAt});}catch(err){res.status(500).json({message:'تعذر تتبع الطلب'});}});
 app.get('/api/admin/returns', requireAdminAuth, requirePermission('manage_returns'), async(req,res)=>{const q={};if(req.query.status)q.status=sanitizePlainText(req.query.status,30);res.json(await ReturnRequest.find(q).sort({createdAt:-1}).limit(500).lean());});
 app.put('/api/admin/returns/:id', requireAdminAuth, requirePermission('manage_returns'), async(req,res)=>{try{const allowed=['pending','approved','rejected','received','refunded','replaced','closed'];const status=allowed.includes(req.body?.status)?req.body.status:null;const doc=await ReturnRequest.findById(req.params.id);if(!doc)return res.status(404).json({message:'الطلب غير موجود'});if(status&&status!==doc.status){doc.status=status;doc.history.push({status,at:new Date(),note:sanitizePlainText(req.body?.note,500),user:req.adminUser.username});}if(req.body?.adminNote!==undefined)doc.adminNote=sanitizePlainText(req.body.adminNote,1000);doc.updatedAt=new Date();await doc.save();await logActivity('تحديث مرتجع',`${doc.returnNumber} → ${doc.status}`,req.adminUser.username);res.json(doc);}catch(err){res.status(500).json({message:'تعذر تحديث الطلب'});}});
 
@@ -3640,11 +4078,11 @@ app.post('/api/admin/security/2fa/enable', requireAdminAuth, async(req,res)=>{co
 app.post('/api/admin/security/2fa/disable', requireAdminAuth, async(req,res)=>{const user=await AdminUser.findById(req.adminUser._id);if(user.totpEnabled&&user.totpSecret&&!verifyTotp(user.totpSecret,req.body?.code))return res.status(400).json({message:'رمز التحقق غير صحيح'});user.totpEnabled=false;user.totpSecret='';user.totpPendingSecret='';await user.save();await logActivity('إلغاء 2FA','تم إلغاء المصادقة الثنائية',user.username);res.json({success:true});});
 
 app.get('/api/admin/system/health', requireAdminAuth, requireAnyPermission('view_reports','manage_system','manage_security'), async(req,res)=>{
-  try{const settings=await getOrCreateSettings();const [lastSync,pendingPos,lastBackup,activeCarts,pendingReturns,totalProducts,totalOrders]=await Promise.all([Product.findOne({lastSyncedAt:{$ne:null}}).sort({lastSyncedAt:-1}).select('lastSyncedAt').lean(),Order.countDocuments({status:{$in:['pending','received_by_pos']},$or:[{posInvoiceId:''},{posInvoiceId:null},{posInvoiceId:{$exists:false}}]}),BackupRecord.findOne().sort({createdAt:-1}).lean(),AbandonedCart.countDocuments({status:'active'}),ReturnRequest.countDocuments({status:'pending'}),Product.countDocuments(),Order.countDocuments()]);res.json({generatedAt:new Date().toISOString(),database:{ok:mongoose.connection.readyState===1,state:mongoose.connection.readyState},cloudinary:{ok:Boolean(process.env.CLOUDINARY_CLOUD_NAME&&process.env.CLOUDINARY_API_KEY&&process.env.CLOUDINARY_API_SECRET)},pos:{configured:Boolean(String(settings.posApiKey||process.env.POS_API_KEY||'').trim()),lastProductSync:lastSync?.lastSyncedAt||null,pendingOrders:pendingPos},backup:{last:lastBackup,cronConfigured:Boolean(process.env.CRON_SECRET)},store:{products:totalProducts,orders:totalOrders,activeAbandonedCarts:activeCarts,pendingReturns},runtime:{node:process.version,uptimeSeconds:Math.round(process.uptime()),environment:process.env.VERCEL_ENV||process.env.NODE_ENV||'local'}});}catch(err){res.status(500).json({message:'تعذر فحص النظام',error:err.message});}
+  try{const settings=await getOrCreateSettings();const [lastSync,pendingPos,lastBackup,activeCarts,pendingReturns,totalProducts,totalOrders]=await Promise.all([Product.findOne({lastSyncedAt:{$ne:null}}).sort({lastSyncedAt:-1}).select('lastSyncedAt').lean(),Order.countDocuments({status:{$in:['pending','received_by_pos']},$or:[{posInvoiceId:''},{posInvoiceId:null},{posInvoiceId:{$exists:false}}]}),BackupRecord.findOne().sort({createdAt:-1}).lean(),AbandonedCart.countDocuments({status:'active'}),ReturnRequest.countDocuments({status:'pending'}),Product.countDocuments(),Order.countDocuments()]);res.json({generatedAt:new Date().toISOString(),database:{ok:mongoose.connection.readyState===1,state:mongoose.connection.readyState},cloudinary:{ok:Boolean(process.env.CLOUDINARY_CLOUD_NAME&&process.env.CLOUDINARY_API_KEY&&process.env.CLOUDINARY_API_SECRET)},pos:{configured:Boolean(String(settings.posApiKey||process.env.POS_API_KEY||'').trim()),lastProductSync:lastSync?.lastSyncedAt||null,pendingOrders:pendingPos},backup:{last:lastBackup,cronConfigured:Boolean(process.env.CRON_SECRET)},store:{products:totalProducts,orders:totalOrders,activeAbandonedCarts:activeCarts,pendingReturns},runtime:{node:process.version,uptimeSeconds:Math.round(process.uptime()),environment:process.env.VERCEL_ENV||process.env.NODE_ENV||'local'}});}catch(err){(console.error('[route-error]', err), res.status(500).json({ message: 'تعذر فحص النظام' }));}
 });
 app.get('/api/admin/pos/health', requireAdminAuth, requireAnyPermission('view_reports','manage_system','manage_security'), async(req,res)=>{const settings=await getOrCreateSettings();const last=await Product.findOne({lastSyncedAt:{$ne:null}}).sort({lastSyncedAt:-1}).select('lastSyncedAt').lean();const [syncedProducts,pendingOrders,receivedOrders]=await Promise.all([Product.countDocuments({source:'pos'}),Order.countDocuments({status:'pending'}),Order.countDocuments({status:'received_by_pos'})]);const invoicedOrders=await Order.countDocuments({posInvoiceId:{$exists:true,$nin:['',null]}});res.json({configured:Boolean(String(settings.posApiKey||process.env.POS_API_KEY||'').trim()),lastProductSync:last?.lastSyncedAt||null,syncedProducts,pendingOrders,receivedOrders,invoicedOrders});});
 
-async function buildCurrentBackupData(){const [categories,products,settings,orders,analytics,coupons,reviews,stockNotify,returns,maintenance,maintenanceCatalog]=await Promise.all([Category.find().lean(),Product.find().lean(),Settings.find().lean(),Order.find().lean(),Analytics.find().lean(),Coupon.find().lean(),Review.find().lean(),StockNotify.find().lean(),ReturnRequest.find().lean(),MaintenanceRequest.find().lean(),MaintenanceCatalog.find().lean()]);return{backupVersion:11,createdAt:new Date().toISOString(),categories,products,settings,orders,analytics,coupons,reviews,stockNotify,returns,maintenance,maintenanceCatalog};}
+async function buildCurrentBackupData({ keepSecrets = false } = {}){const [categories,products,settingsRaw,orders,analytics,coupons,reviews,stockNotify,returns,maintenance,maintenanceCatalog]=await Promise.all([Category.find().lean(),Product.find().lean(),Settings.find().lean(),Order.find().lean(),Analytics.find().lean(),Coupon.find().lean(),Review.find().lean(),StockNotify.find().lean(),ReturnRequest.find().lean(),MaintenanceRequest.find().lean(),MaintenanceCatalog.find().lean()]);const settings=keepSecrets?settingsRaw:settingsRaw.map(({posApiKey,...rest})=>rest);return{backupVersion:11,createdAt:new Date().toISOString(),categories,products,settings,orders,analytics,coupons,reviews,stockNotify,returns,maintenance,maintenanceCatalog};}
 async function createCloudBackup(trigger='manual',triggeredBy='system'){
   let tmpPath = '';
   try {
@@ -3672,9 +4110,19 @@ async function createCloudBackup(trigger='manual',triggeredBy='system'){
   }
 }
 app.get('/api/admin/backups/cloud', requireAdminAuth, requirePermission('manage_backup'), async(req,res)=>{res.json(await BackupRecord.find().sort({createdAt:-1}).limit(50).select('-url').lean());});
-app.get('/api/admin/backups/cloud/:id/link', requireAdminAuth, requirePermission('manage_backup'), async(req,res)=>{try{const rec=await BackupRecord.findById(req.params.id).lean();if(!rec||rec.status!=='success'||!rec.publicId)return res.status(404).json({message:'النسخة غير موجودة'});const url=cloudinary.url(rec.publicId,{resource_type:'raw',type:'authenticated',secure:true,sign_url:true});res.json({url});}catch(err){res.status(500).json({message:'تعذر إنشاء رابط التحميل الآمن'});}});
-app.post('/api/admin/backups/cloud', requireAdminAuth, requirePermission('manage_backup'), async(req,res)=>{try{const rec=await createCloudBackup('manual',req.adminUser.username);await logActivity('نسخة احتياطية سحابية',`تم إنشاء ${rec.publicId}`,req.adminUser.username);res.json({_id:rec._id,publicId:rec.publicId,bytes:rec.bytes,status:rec.status,trigger:rec.trigger,triggeredBy:rec.triggeredBy,createdAt:rec.createdAt});}catch(err){res.status(500).json({message:err.message});}});
-app.get('/api/cron/backup', async(req,res)=>{try{const secret=String(process.env.CRON_SECRET||'');const supplied=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');if(!secret)return res.status(503).json({message:'CRON_SECRET غير مضبوط'});if(supplied!==secret)return res.status(401).json({message:'Unauthorized'});const rec=await createCloudBackup('cron','Vercel Cron');res.json({success:true,id:rec._id});}catch(err){res.status(500).json({message:err.message});}});
+app.get('/api/admin/backups/cloud/:id/link', requireAdminAuth, requirePermission('manage_backup'), async(req,res)=>{try{const rec=await BackupRecord.findById(req.params.id).lean();if(!rec||rec.status!=='success'||!rec.publicId)return res.status(404).json({message:'النسخة غير موجودة'});const url=cloudinary.url(rec.publicId,{resource_type:'raw',type:'authenticated',secure:true,sign_url:true});await logActivity('تحميل نسخة سحابية',`${rec.publicId} — IP ${getClientIp(req)}`,req.adminUser.username);sendSecurityAlert('تحميل نسخة احتياطية سحابية',`${req.adminUser.username} من ${getClientIp(req)}`);res.json({url});}catch(err){res.status(500).json({message:'تعذر إنشاء رابط التحميل الآمن'});}});
+app.post('/api/admin/backups/cloud', requireAdminAuth, requirePermission('manage_backup'), async(req,res)=>{try{const rec=await createCloudBackup('manual',req.adminUser.username);await logActivity('نسخة احتياطية سحابية',`تم إنشاء ${rec.publicId} — IP ${getClientIp(req)}`,req.adminUser.username);res.json({_id:rec._id,publicId:rec.publicId,bytes:rec.bytes,status:rec.status,trigger:rec.trigger,triggeredBy:rec.triggeredBy,createdAt:rec.createdAt});}catch(err){console.error('[route-error]',err);res.status(500).json({message:'تعذر إنشاء النسخة الاحتياطية'});}});
+app.get('/api/cron/backup', async(req,res)=>{try{const secret=String(process.env.CRON_SECRET||'');const supplied=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');if(!secret)return res.status(503).json({message:'الخدمة غير متاحة'});if(!supplied||!crypto.timingSafeEqual(sha256(supplied),sha256(secret))){sendSecurityAlert('محاولة وصول للـ cron بسر غير صحيح',`IP ${getClientIp(req)}`);return res.status(401).json({message:'Unauthorized'});}const rec=await createCloudBackup('cron','Vercel Cron');res.json({success:true,id:rec._id});}catch(err){console.error('[route-error] cron backup',err);res.status(500).json({message:'تعذر إنشاء النسخة الاحتياطية'});}});
+
+// M3: last-resort handler. Always JSON, never an HTML stack/error page, never err.message.
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err && (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400))) return res.status(400).json({ message: 'طلب غير صالح' });
+  if (err && err.type === 'entity.too.large') return res.status(413).json({ message: 'حجم الطلب كبير جداً' });
+  console.error('[unhandled-error]', req.method, req.path, err);
+  res.status(500).json({ message: 'حدث خطأ غير متوقع' });
+});
 
 // تشغيل السيرفر محلياً
 const PORT = process.env.PORT || 5000;
@@ -3685,3 +4133,5 @@ if (require.main === module) {
 // التصدير الصحيح والكامل للـ Serverless (تم تعديل الـ le.exports الخطأ)
 module.exports = app;
 module.exports.handler = serverless(app);
+// Internals used only by the automated tests in /tests (never exposed over HTTP).
+module.exports.__internals = { initDefaultAdmin, migrateLegacyPasswords, validateEnvironment, isWeakSecret, createRateLimiter, rateLimitHit, rateLimitPeek, getClientIp, hashPassword, verifyPassword, generateTotpCode, createAdminSession, ensureDBConnection };

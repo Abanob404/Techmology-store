@@ -12,8 +12,8 @@ async function loadExcelExportLibraries(){
             await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src=url;s.async=true;s.onload=resolve;s.onerror=()=>reject(new Error('تعذر تحميل مكتبة التصدير. تحقق من الإنترنت.'));document.head.appendChild(s);});
             if(!ready())throw new Error('تعذر بدء مكتبة تصدير Excel.');
         }
-        await load('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js',()=>!!window.ExcelJS);
-        await load('https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js',()=>!!window.saveAs);
+        await load('/vendor/exceljs/exceljs.min.js',()=>!!window.ExcelJS);
+        await load('/vendor/filesaver/FileSaver.min.js',()=>!!window.saveAs);
     })().catch(e=>{excelLibPromise=null;throw e;});
     return excelLibPromise;
 }
@@ -25,13 +25,22 @@ async function adminFetch(input, init = {}) {
     const token = sessionStorage.getItem('tech_admin_token');
     if (token) headers.set('Authorization', `Bearer ${token}`);
     options.headers = headers;
-    return nativeFetch(input, options);
+    const res = await nativeFetch(input, options);
+    if (res.status === 403) {
+        // R3: mandatory 2FA - send the user to the page where it is enabled.
+        res.clone().json().then(d => { if (d && d.code === 'MFA_SETUP_REQUIRED') { try { window.switchTab && window.switchTab('system'); } catch (_) {} showToast('🔐 ' + d.message); } }).catch(() => {});
+    }
+    return res;
 }
 window.adminFetch = adminFetch;
 const ADMIN_IMAGE_FALLBACK = './assets/no-image.svg';
 
 function adminSafeImageUrl(url) {
-    const value = typeof url === 'string' ? url.trim() : '';
+    // Only http(s)/relative/inline-image URLs; characters that could break out of an attribute are percent-encoded (C6).
+    let value = typeof url === 'string' ? url.trim() : '';
+    const scheme = (value.match(/^([a-z][a-z0-9+.-]*):/i) || [])[1];
+    if (scheme && !/^https?$/i.test(scheme) && !/^data:image\/(png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/i.test(value)) value = '';
+    value = value.replace(/["'<>`\\\s]/g, ch => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
     if (!value || /placehold\.co|no-image|No\+Image/i.test(value)) return ADMIN_IMAGE_FALLBACK;
     return value;
 }
@@ -227,13 +236,13 @@ async function populateCategoriesDatalist(products) {
     const allCategories = [...new Set([...savedCategories, ...categoriesFromProducts])];
     
     if (datalist) {
-        datalist.innerHTML = allCategories.map(cat => `<option value="${cat}">`).join('');
+        datalist.innerHTML = allCategories.map(cat => `<option value="${escapeAdminProductHtml(cat)}">`).join('');
     }
 
     const adminCatFilter = document.getElementById('adminCategoryFilter');
     if (adminCatFilter) {
         const currentVal = adminCatFilter.value;
-        adminCatFilter.innerHTML = '<option value="">كل الأقسام</option>' + allCategories.map(cat => `<option value="${cat}">${cat}</option>`).join('');
+        adminCatFilter.innerHTML = '<option value="">كل الأقسام</option>' + allCategories.map(cat => `<option value="${escapeAdminProductHtml(cat)}">${escapeAdminProductHtml(cat)}</option>`).join('');
         adminCatFilter.value = currentVal;
     }
 }
@@ -269,14 +278,14 @@ async function renderCategoriesAdminList() {
         div.className = 'flex items-center justify-between bg-surface border border-outline-variant/30 rounded px-3 py-1.5 text-sm hover:border-primary/30 transition-colors';
         div.innerHTML = `
             <div class="flex items-center gap-2">
-                <span class="text-on-surface font-semibold">${cat}</span>
+                <span class="text-on-surface font-semibold">${escapeAdminProductHtml(cat)}</span>
                 <span class="text-[10px] bg-primary/10 text-primary font-bold px-2 py-0.5 rounded-full">${count} منتج</span>
             </div>
             <div class="flex items-center gap-1">
-                <button onclick="renameCategoryPrompt('${cat}')" class="text-blue-400 hover:text-blue-500 transition-colors p-1" title="تعديل اسم القسم جماعياً">
+                <button data-cat="${escapeAdminProductHtml(cat)}" onclick="renameCategoryPrompt(this.dataset.cat)" class="text-blue-400 hover:text-blue-500 transition-colors p-1" title="تعديل اسم القسم جماعياً">
                     <span class="material-symbols-outlined text-[18px]">edit</span>
                 </button>
-                <button onclick="deleteCategory('${cat}')" class="text-red-400 hover:text-red-500 transition-colors p-1" title="حذف القسم">
+                <button data-cat="${escapeAdminProductHtml(cat)}" onclick="deleteCategory(this.dataset.cat)" class="text-red-400 hover:text-red-500 transition-colors p-1" title="حذف القسم">
                     <span class="material-symbols-outlined text-[18px]">delete</span>
                 </button>
             </div>
@@ -919,7 +928,13 @@ if (settingsForm) {
             // 1. تحديث بيانات المستخدم (في حال وجودها)
             if (newUser || newPass) {
                 const updateData = { username: newUser || currentUser.username };
-                if (newPass) updateData.password = newPass;
+                if (newPass) {
+                    const currentPassword = document.getElementById('currentPassword') ? document.getElementById('currentPassword').value : '';
+                    if (newPass.length < 10) { alert('كلمة المرور الجديدة يجب ألا تقل عن 10 أحرف.'); return; }
+                    if (!currentPassword) { alert('أدخل كلمة المرور الحالية لتأكيد التغيير.'); return; }
+                    updateData.password = newPass;
+                    updateData.currentPassword = currentPassword;
+                }
                 
                 const response = await adminFetch(`${BASE_URL}/api/admin/users/${currentUser.id}`, {
                     method: 'PUT',
@@ -958,7 +973,9 @@ if (settingsForm) {
             settingsForm.reset();
             showToast('✅ تم تحديث الإعدادات بنجاح!');
             if (posApiKey && document.getElementById('posApiKeyInput')) {
-                document.getElementById('posApiKeyInput').value = posApiKey;
+                // H1: the key is never shown again after saving.
+                document.getElementById('posApiKeyInput').value = '';
+                document.getElementById('posApiKeyInput').placeholder = 'تم حفظ المفتاح الجديد (••••' + posApiKey.slice(-4) + ')';
             }
         } catch (err) {
             console.error(err);
@@ -1167,8 +1184,12 @@ function loadCurrentLogo() {
                     darkBgPreview.classList.remove('hidden');
                 }
             }
-            if (settings.posApiKey && document.getElementById('posApiKeyInput')) {
-                document.getElementById('posApiKeyInput').value = settings.posApiKey;
+            if (document.getElementById('posApiKeyInput')) {
+                // H1: the server only sends a masked value; leave the field empty to keep the current key.
+                document.getElementById('posApiKeyInput').value = '';
+                document.getElementById('posApiKeyInput').placeholder = settings.posApiKeyConfigured
+                    ? 'مفتاح محفوظ (' + (settings.posApiKeyMasked || '••••') + ') — اتركه فارغاً للإبقاء عليه (32 حرفاً على الأقل لتغييره)'
+                    : 'أدخل مفتاح POS API (32 حرفاً على الأقل)';
             }
             if (document.getElementById('crossSellToggleInput')) {
                 document.getElementById('crossSellToggleInput').checked = !!settings.isCrossSellEnabled;
@@ -2290,9 +2311,9 @@ window.renderAnalyticsData = function(analytics) {
                 <div class="flex items-center justify-between p-3 bg-surface-container rounded-lg border border-outline-variant/20">
                     <div class="flex items-center gap-3">
                         <span class="w-6 h-6 rounded-full bg-primary/20 text-primary text-xs font-bold flex items-center justify-center">${idx + 1}</span>
-                        <span class="text-on-surface font-semibold text-sm line-clamp-1">${item.title}</span>
+                        <span class="text-on-surface font-semibold text-sm line-clamp-1">${escapeHtml(item.title)}</span>
                     </div>
-                    <span class="text-primary font-mono-data font-bold text-sm shrink-0">${item.count} 👁</span>
+                    <span class="text-primary font-mono-data font-bold text-sm shrink-0">${Number(item.count) || 0} 👁</span>
                 </div>
             `).join('');
         }
@@ -2309,9 +2330,9 @@ window.renderAnalyticsData = function(analytics) {
                 <div class="flex items-center justify-between p-3 bg-surface-container rounded-lg border border-outline-variant/20">
                     <div class="flex items-center gap-3">
                         <span class="w-6 h-6 rounded-full bg-emerald-500/20 text-emerald-400 text-xs font-bold flex items-center justify-center">${idx + 1}</span>
-                        <span class="text-on-surface font-semibold text-sm line-clamp-1">${item.title}</span>
+                        <span class="text-on-surface font-semibold text-sm line-clamp-1">${escapeHtml(item.title)}</span>
                     </div>
-                    <span class="text-emerald-400 font-mono-data font-bold text-sm shrink-0">${item.count} 📦</span>
+                    <span class="text-emerald-400 font-mono-data font-bold text-sm shrink-0">${Number(item.count) || 0} 📦</span>
                 </div>
             `).join('');
         }
@@ -2335,7 +2356,7 @@ window.renderAnalyticsData = function(analytics) {
                 return `
                     <div class="p-3 bg-surface-container rounded-lg border border-outline-variant/20">
                         <div class="flex justify-between text-sm mb-1">
-                            <span class="text-on-surface font-semibold">${cat}</span>
+                            <span class="text-on-surface font-semibold">${escapeAdminProductHtml(cat)}</span>
                             <span class="text-secondary font-mono-data font-bold">${count} منتج (${percent}%)</span>
                         </div>
                         <div class="w-full bg-surface-container-high h-2 rounded-full overflow-hidden">
@@ -2356,8 +2377,8 @@ window.renderAnalyticsData = function(analytics) {
         } else {
             pagesContainer.innerHTML = pagesList.map(([page, count]) => `
                 <div class="flex items-center justify-between p-3 bg-surface-container rounded-lg border border-outline-variant/20">
-                    <span class="text-on-surface font-semibold text-sm dir-ltr text-right">${page}</span>
-                    <span class="text-tertiary font-mono-data font-bold text-sm shrink-0">${count} زيارة</span>
+                    <span class="text-on-surface font-semibold text-sm dir-ltr text-right">${escapeHtml(page)}</span>
+                    <span class="text-tertiary font-mono-data font-bold text-sm shrink-0">${Number(count) || 0} زيارة</span>
                 </div>
             `).join('');
         }
@@ -2405,13 +2426,13 @@ window.loadUniqueVisitors = async function() {
                             <td class="py-3 px-4 font-mono-data dir-ltr text-right">${date}</td>
                             <td class="py-3 px-4 text-secondary font-semibold">
                                 <div class="flex flex-col">
-                                    <span>${v.location || 'موقع غير معروف'}</span>
-                                    <span class="text-xs text-on-surface-variant font-mono-data">${v.ip || 'IP غير متاح'}</span>
+                                    <span>${escapeHtml(v.location || 'موقع غير معروف')}</span>
+                                    <span class="text-xs text-on-surface-variant font-mono-data">${escapeHtml(v.ip || 'IP غير متاح')}</span>
                                 </div>
                             </td>
-                            <td class="py-3 px-4 text-on-surface-variant font-mono-data text-xs dir-ltr truncate" title="${v.device || 'غير معروف'}">${v.device || 'غير معروف'}</td>
-                            <td class="py-3 px-4 text-on-surface-variant max-w-[150px] truncate dir-ltr text-right" title="${v.referrer || 'مباشر'}">${v.referrer || 'مباشر'}</td>
-                            <td class="py-3 px-4"><span class="px-2 py-1 bg-primary/10 text-primary rounded-md text-xs">${v.utmSource || 'عضوي'}</span></td>
+                            <td class="py-3 px-4 text-on-surface-variant font-mono-data text-xs dir-ltr truncate" title="${escapeHtml(v.device || 'غير معروف')}">${escapeHtml(v.device || 'غير معروف')}</td>
+                            <td class="py-3 px-4 text-on-surface-variant max-w-[150px] truncate dir-ltr text-right" title="${escapeHtml(v.referrer || 'مباشر')}">${escapeHtml(v.referrer || 'مباشر')}</td>
+                            <td class="py-3 px-4"><span class="px-2 py-1 bg-primary/10 text-primary rounded-md text-xs">${escapeHtml(v.utmSource || 'عضوي')}</span></td>
                         </tr>
                     `;
                 }).join('');
@@ -3298,36 +3319,6 @@ window.exportLogsToPDF = function() {
     printWindow.document.close();
 };
 
-window.runEmergencyClean = async function() {
-    if (!confirm('تحذير: هل أنت متأكد من رغبتك في حذف جميع المنتجات التي ليس لها صورة؟ هذا الإجراء لا يمكن التراجع عنه.')) {
-        return;
-    }
-
-    const btn = document.getElementById('emergencyCleanBtn');
-    const originalText = btn.innerHTML;
-    btn.innerHTML = '<span class="material-symbols-outlined animate-spin text-[20px]">sync</span> جاري التنظيف...';
-    btn.disabled = true;
-
-    try {
-        const response = await adminFetch(`${BASE_URL}/api/emergency-clean`, {
-            method: 'DELETE'
-        });
-
-        if (response.ok) {
-            const data = await response.json();
-            showToast(`✅ تم بنجاح حذف ${data.deletedCount} منتج وهمي!`);
-        } else {
-            const errData = await response.json();
-            showToast(`⚠️ خطأ: ${errData.message || 'حدث خطأ أثناء التنظيف'}`);
-        }
-    } catch (error) {
-        console.error('Error during emergency clean:', error);
-        showToast('⚠️ خطأ في الاتصال بالسيرفر. إذا كان هناك أكثر من 3000 منتج، يرجى استخدام أداة التنظيف المرفقة (clean_db.js) من الكمبيوتر لأن السيرفر يغلق الاتصال بعد 10 ثوانٍ.');
-    } finally {
-        btn.innerHTML = originalText;
-        btn.disabled = false;
-    }
-};
 // V5.2 UX: close the lightweight product/category drawers with Escape.
 document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
@@ -3504,7 +3495,7 @@ document.addEventListener('keydown', (event) => {
   window.v8DeleteCoupon=async id=>{if(!confirm('حذف الكوبون؟'))return;try{await api(`/api/admin/coupons/${id}`,{method:'DELETE'});loadGrowth();}catch(e){alert(e.message);}};
   function renderReviews(list){const h=document.getElementById('v8ReviewsAdmin');if(!h)return;h.innerHTML=list.length?list.map(r=>`<div class="v8-review-admin ${r.approved?'approved':''}"><div><strong>${esc(r.productId?.title||'منتج')}</strong><span>${'★'.repeat(r.rating)}${'☆'.repeat(5-r.rating)}</span></div><p><b>${esc(r.name)}</b> — ${esc(r.comment||'بدون تعليق')}</p><small>${new Date(r.createdAt).toLocaleString('ar-EG')}</small><div class="v8-admin-actions"><button onclick="window.v8ApproveReview('${r._id}',${!r.approved})">${r.approved?'إخفاء':'اعتماد ونشر'}</button><button class="danger" onclick="window.v8DeleteReview('${r._id}')">حذف</button></div></div>`).join(''):'<p class="v8-admin-empty">لا توجد تقييمات.</p>';}
   window.v8ApproveReview=async(id,approved)=>{await api(`/api/admin/reviews/${id}`,{method:'PUT',body:{approved}});loadGrowth();};window.v8DeleteReview=async id=>{if(confirm('حذف التقييم؟')){await api(`/api/admin/reviews/${id}`,{method:'DELETE'});loadGrowth();}};
-  function renderAlerts(list){const h=document.getElementById('v8StockAlerts');if(!h)return;h.innerHTML=list.length?list.map(a=>`<div class="v8-admin-item"><div><strong>${esc(a.productTitle||'منتج')}</strong><small>${esc(a.name||'عميل')} • <span dir="ltr">${esc(a.phone)}</span> • ${a.status==='waiting'?'بانتظار التنبيه':a.status==='notified'?'تم التنبيه':'ملغي'}</small></div><div class="v8-admin-actions">${a.status==='waiting'?`<button onclick="window.v8SendStockWhatsapp('${a._id}','${esc(a.phone)}','${esc(a.productTitle||'المنتج')}')">واتساب</button><button onclick="window.v8AlertStatus('${a._id}','notified')">تم التنبيه</button>`:''}<button class="danger" onclick="window.v8DeleteAlert('${a._id}')">حذف</button></div></div>`).join(''):'<p class="v8-admin-empty">لا توجد طلبات تنبيه.</p>';}
+  function renderAlerts(list){const h=document.getElementById('v8StockAlerts');if(!h)return;h.innerHTML=list.length?list.map(a=>`<div class="v8-admin-item"><div><strong>${esc(a.productTitle||'منتج')}</strong><small>${esc(a.name||'عميل')} • <span dir="ltr">${esc(a.phone)}</span> • ${a.status==='waiting'?'بانتظار التنبيه':a.status==='notified'?'تم التنبيه':'ملغي'}</small></div><div class="v8-admin-actions">${a.status==='waiting'?`<button data-id="${esc(a._id)}" data-phone="${esc(a.phone)}" data-title="${esc(a.productTitle||'المنتج')}" onclick="window.v8SendStockWhatsapp(this.dataset.id,this.dataset.phone,this.dataset.title)">واتساب</button><button onclick="window.v8AlertStatus('${a._id}','notified')">تم التنبيه</button>`:''}<button class="danger" onclick="window.v8DeleteAlert('${a._id}')">حذف</button></div></div>`).join(''):'<p class="v8-admin-empty">لا توجد طلبات تنبيه.</p>';}
   window.v8SendStockWhatsapp=async(id,phone,title)=>{const n=String(phone||'').replace(/\D/g,'');const msg=encodeURIComponent(`مرحباً، المنتج ${title} أصبح متاحاً الآن في TECHNOLOGY STORE. يمكنك طلبه من الموقع: ${location.origin}/products`);window.open(`https://wa.me/${n}?text=${msg}`,'_blank','noopener');try{await api(`/api/admin/stock-notify/${id}`,{method:'PUT',body:{status:'notified'}});setTimeout(loadGrowth,300);}catch(_){}};
   window.v8AlertStatus=async(id,status)=>{await api(`/api/admin/stock-notify/${id}`,{method:'PUT',body:{status}});loadGrowth();};window.v8DeleteAlert=async id=>{if(confirm('حذف الطلب؟')){await api(`/api/admin/stock-notify/${id}`,{method:'DELETE'});loadGrowth();}};
 
@@ -3529,9 +3520,9 @@ document.addEventListener('keydown', (event) => {
     if(!document.getElementById('v8AnalyticsFrom')?.value&&!document.getElementById('v8AnalyticsTo')?.value)setQuickRange('month',false);
   }
 
-  function renderSourceSummary(data){const sum=document.getElementById('v8SourceSummary');if(!sum)return;const current=window.__v8SourceFilter||'';sum.innerHTML=`<button class="${!current?'active':''}" onclick="window.v8FilterSource('')"><strong>كل المصادر</strong><span>${data.uniqueCount||0}</span></button>`+(data.sources||[]).map(x=>`<button class="${current===x.source?'active':''}" onclick="window.v8FilterSource('${esc(x.source)}')"><strong>${esc(x.source==='Direct'?'مباشر':x.source)}</strong><span>${x.count}</span></button>`).join('');}
+  function renderSourceSummary(data){const sum=document.getElementById('v8SourceSummary');if(!sum)return;const current=window.__v8SourceFilter||'';sum.innerHTML=`<button class="${!current?'active':''}" onclick="window.v8FilterSource('')"><strong>كل المصادر</strong><span>${data.uniqueCount||0}</span></button>`+(data.sources||[]).map(x=>`<button class="${current===x.source?'active':''}" data-source="${esc(x.source)}" onclick="window.v8FilterSource(this.dataset.source)"><strong>${esc(x.source==='Direct'?'مباشر':x.source)}</strong><span>${x.count}</span></button>`).join('');}
 
-  function renderVisitorRows(list){const tb=document.getElementById('analytics-visitors-table');if(!tb)return;tb.innerHTML=list.length?list.map(v=>{const name=v.knownCustomerName?`<b>${esc(v.knownCustomerName)}</b><small dir="ltr">${esc(v.knownCustomerPhone||'')}</small>`:'<span class="v8-anon">زائر غير معروف</span>';const source=(v.source||'Direct')==='Direct'?'مباشر':(v.source||'Direct');const landing=v.lastLandingPage||v.firstLandingPage||'—';const location=v.location||[v.city,v.country].filter(Boolean).join(' / ')||'غير معروف';const device=[v.deviceType||v.device,v.browser,v.os].filter(Boolean).join(' • ')||'غير معروف';return `<tr><td>${name}${v.lastOrderNumber?`<small>آخر طلب: ${esc(v.lastOrderNumber)}</small>`:''}</td><td>${new Date(v.lastSeenAt||v.timestamp).toLocaleString('ar-EG',{dateStyle:'short',timeStyle:'short'})}</td><td><b class="v8-source-badge">${esc(source)}</b><small>${esc(v.medium||'')}</small></td><td><span title="${esc(v.utmCampaign||'')}">${esc(shortText(v.utmCampaign||'بدون حملة',28))}</span><small dir="ltr" title="${esc(landing)}">${esc(shortText(landing,38))}</small></td><td>${esc(shortText(location,30))}<small title="${esc(device)}">${esc(shortText(device,42))}</small></td><td><b>${v.sessionCount||0} جلسة</b><small>${v.visitCount||0} مشاهدة • ${v.ordersCount||0} طلب</small></td><td>${v.visitorId?`<button class="admin-action-btn v9-journey-btn" onclick="window.v9OpenVisitorJourney?.('${esc(v.visitorId)}')">رحلة الزائر</button>`:'—'}</td></tr>`;}).join(''):'<tr><td colspan="7" class="v105-empty">لا توجد بيانات في هذه الفترة</td></tr>';}
+  function renderVisitorRows(list){const tb=document.getElementById('analytics-visitors-table');if(!tb)return;tb.innerHTML=list.length?list.map(v=>{const name=v.knownCustomerName?`<b>${esc(v.knownCustomerName)}</b><small dir="ltr">${esc(v.knownCustomerPhone||'')}</small>`:'<span class="v8-anon">زائر غير معروف</span>';const source=(v.source||'Direct')==='Direct'?'مباشر':(v.source||'Direct');const landing=v.lastLandingPage||v.firstLandingPage||'—';const location=v.location||[v.city,v.country].filter(Boolean).join(' / ')||'غير معروف';const device=[v.deviceType||v.device,v.browser,v.os].filter(Boolean).join(' • ')||'غير معروف';return `<tr><td>${name}${v.lastOrderNumber?`<small>آخر طلب: ${esc(v.lastOrderNumber)}</small>`:''}</td><td>${new Date(v.lastSeenAt||v.timestamp).toLocaleString('ar-EG',{dateStyle:'short',timeStyle:'short'})}</td><td><b class="v8-source-badge">${esc(source)}</b><small>${esc(v.medium||'')}</small></td><td><span title="${esc(v.utmCampaign||'')}">${esc(shortText(v.utmCampaign||'بدون حملة',28))}</span><small dir="ltr" title="${esc(landing)}">${esc(shortText(landing,38))}</small></td><td>${esc(shortText(location,30))}<small title="${esc(device)}">${esc(shortText(device,42))}</small></td><td><b>${v.sessionCount||0} جلسة</b><small>${v.visitCount||0} مشاهدة • ${v.ordersCount||0} طلب</small></td><td>${v.visitorId?`<button class="admin-action-btn v9-journey-btn" data-vid="${esc(v.visitorId)}" onclick="window.v9OpenVisitorJourney?.(this.dataset.vid)">رحلة الزائر</button>`:'—'}</td></tr>`;}).join(''):'<tr><td colspan="7" class="v105-empty">لا توجد بيانات في هذه الفترة</td></tr>';}
 
   function renderSessions(list){const tb=document.getElementById('v8SessionsBody');if(!tb)return;tb.innerHTML=list.length?list.map(s=>{const total=Number(s.activeSeconds||0)||Math.max(0,Math.round((new Date(s.lastSeenAt||s.startedAt)-new Date(s.startedAt))/1000));const min=Math.floor(total/60),sec=Math.floor(total%60);const source=(s.source||'Direct')==='Direct'?'مباشر':(s.source||'Direct');const entry=s.entryPage||'/',exit=s.exitPage||entry;const dev=[s.deviceType||s.device,s.browser,s.os].filter(Boolean).join(' • ');return `<tr><td>${new Date(s.startedAt).toLocaleString('ar-EG',{dateStyle:'short',timeStyle:'short'})}</td><td><b>${esc(source)}</b><small>${esc(s.medium||'')}</small></td><td><span dir="ltr" title="${esc(entry)}">${esc(shortText(entry,32))}</span><small dir="ltr" title="${esc(exit)}">← ${esc(shortText(exit,32))}</small></td><td><b>${s.pageCount||1}</b></td><td>${min?`${min}د ${sec}ث`:`${sec}ث`}</td><td><span title="${esc(dev)}">${esc(shortText(dev||'غير معروف',38))}</span><small>${esc(shortText(s.utmCampaign||'بدون حملة',28))}</small></td></tr>`;}).join(''):'<tr><td colspan="6" class="v105-empty">لا توجد جلسات في هذه الفترة</td></tr>';}
 
@@ -3545,7 +3536,7 @@ document.addEventListener('keydown', (event) => {
 
   async function exportAnalyticsCsv(kind){try{const q=makeAnalyticsParams(1,kind==='sessions'?1000:500);const data=await api(kind==='sessions'?`/api/analytics/sessions?${q}`:`/api/analytics/visitors?${q}`);const rows=kind==='sessions'?(data.sessions||[]): (data.visitors||[]);if(!rows.length){toast('لا توجد بيانات للتصدير');return;}const cols=kind==='sessions'?['startedAt','lastSeenAt','source','medium','referrer','utmSource','utmMedium','utmCampaign','entryPage','exitPage','pageCount','activeSeconds','ip','location','device','browser','os','visitorId']:['knownCustomerName','knownCustomerPhone','lastOrderNumber','ordersCount','lastSeenAt','source','medium','referrer','utmSource','utmMedium','utmCampaign','firstSource','firstReferrer','firstLandingPage','lastLandingPage','ip','location','country','city','device','deviceType','browser','os','screen','timezone','sessionCount','visitCount','visitorId'];const csv=[cols.join(',')].concat(rows.map(r=>cols.map(k=>`"${String(r[k]??'').replace(/"/g,'""')}"`).join(','))).join('\n');const blob=new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`technology-${kind}-${new Date().toISOString().slice(0,10)}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}catch(e){alert(e.message);}}
 
-  function archiveCard(a){const s=a.summary||{};return `<article class="v105-archive-item"><div class="v105-archive-month"><span class="material-symbols-outlined">calendar_month</span><div><b>${esc(monthLabel(a.month))}</b><small>${esc(a.month)}</small></div></div><div class="v105-archive-kpis"><span><small>الجلسات</small><b>${s.totalSessions||0}</b></span><span><small>طلبات الموقع</small><b>${s.submittedOrders||0}</b></span><span><small>فواتير POS</small><b>${s.invoicedSales||0}</b></span><span><small>الإيراد</small><b>${money(s.revenue||0)}</b></span></div><button class="admin-action-btn" onclick="window.v105OpenArchive('${esc(a.month)}')">عرض التقرير</button></article>`;}
+  function archiveCard(a){const s=a.summary||{};return `<article class="v105-archive-item"><div class="v105-archive-month"><span class="material-symbols-outlined">calendar_month</span><div><b>${esc(monthLabel(a.month))}</b><small>${esc(a.month)}</small></div></div><div class="v105-archive-kpis"><span><small>الجلسات</small><b>${s.totalSessions||0}</b></span><span><small>طلبات الموقع</small><b>${s.submittedOrders||0}</b></span><span><small>فواتير POS</small><b>${s.invoicedSales||0}</b></span><span><small>الإيراد</small><b>${money(s.revenue||0)}</b></span></div><button class="admin-action-btn" data-month="${esc(a.month)}" onclick="window.v105OpenArchive(this.dataset.month)">عرض التقرير</button></article>`;}
   window.v105LoadAnalyticsArchives=async function(forceEnsure=false){const host=document.getElementById('v105ArchiveList');if(!host)return;try{let data=await api('/api/admin/analytics/archives?limit=24');if((forceEnsure||!(data.archives||[]).some(a=>a.month===data.previousMonth))&&data.previousMonth){await api('/api/admin/analytics/archives/ensure-previous',{method:'POST'});data=await api('/api/admin/analytics/archives?limit=24');}const monthInput=document.getElementById('v105ArchiveMonth');if(monthInput&&data.previousMonth){monthInput.max=data.previousMonth;if(!monthInput.value)monthInput.value=data.previousMonth;}host.innerHTML=(data.archives||[]).length?(data.archives||[]).map(archiveCard).join(''):'<p class="v105-empty">لا يوجد أرشيف بعد. سيتم إنشاء أول أرشيف بعد اكتمال الشهر.</p>';window.__v105Archives=data.archives||[];}catch(e){host.innerHTML=`<p class="v105-empty">${esc(e.message||'تعذر تحميل الأرشيف')}</p>`;}};
   window.v105ArchivePreviousMonth=async()=>{const btn=document.getElementById('v105ArchivePreviousMonth');if(btn)btn.disabled=true;try{await api('/api/admin/analytics/archives/ensure-previous',{method:'POST'});toast('✅ تم تحديث أرشيف الشهر السابق');await window.v105LoadAnalyticsArchives?.();}catch(e){alert(e.message);}finally{if(btn)btn.disabled=false;}};
   window.v105ArchiveSelectedMonth=async()=>{const input=document.getElementById('v105ArchiveMonth'),btn=document.getElementById('v105ArchiveChosenMonth'),month=input?.value||'';if(!month){toast('اختر الشهر أولاً');return;}if(btn)btn.disabled=true;try{await api(`/api/admin/analytics/archives/${encodeURIComponent(month)}`,{method:'POST'});toast(`✅ تم حفظ أرشيف ${monthLabel(month)}`);await window.v105LoadAnalyticsArchives?.();}catch(e){alert(e.message);}finally{if(btn)btn.disabled=false;}};
@@ -3663,7 +3654,7 @@ document.addEventListener('keydown', (event) => {
     }catch(e){toast('❌ '+e.message);}};
 
   async function loadSecurity(){const d=await api('/api/admin/me');const u=d.user||{};const box=document.getElementById('v9Security');if(!box)return;if(u.totpEnabled){box.innerHTML=`<div class="v9-sec-on"><span class="material-symbols-outlined">verified</span><div><b>المصادقة الثنائية مفعلة</b><small>أي تسجيل دخول جديد يحتاج رمز Authenticator.</small></div></div><div class="v9-inline-form"><input id="v9Disable2faCode" inputmode="numeric" maxlength="6" placeholder="رمز 6 أرقام"><button onclick="window.v9Disable2fa()">إلغاء 2FA</button></div>`;}else{box.innerHTML=`<p class="v9-muted">فعّل 2FA لحماية لوحة الإدارة حتى لو تسربت كلمة المرور.</p><button class="v9-primary" onclick="window.v9Setup2fa()"><span class="material-symbols-outlined">enhanced_encryption</span> إعداد Authenticator</button><div id="v9TotpSetup"></div>`;}}
-  window.v9Setup2fa=async()=>{try{const d=await api('/api/admin/security/2fa/setup',{method:'POST'});const box=document.getElementById('v9TotpSetup');box.innerHTML=`<div class="v9-totp-setup"><p>أضف حساباً جديداً في Google/Microsoft Authenticator واختر <b>Enter setup key</b>.</p><label>المفتاح السري</label><div class="v9-secret"><code>${esc(d.secret)}</code><button onclick="navigator.clipboard.writeText('${esc(d.secret)}');showToast('تم النسخ')">نسخ</button></div><input id="v9TotpCode" inputmode="numeric" maxlength="6" placeholder="اكتب الكود الظاهر في التطبيق"><button onclick="window.v9Enable2fa()">تأكيد وتفعيل</button></div>`;}catch(e){alert(e.message);}};
+  window.v9Setup2fa=async()=>{try{const d=await api('/api/admin/security/2fa/setup',{method:'POST'});const box=document.getElementById('v9TotpSetup');box.innerHTML=`<div class="v9-totp-setup"><p>أضف حساباً جديداً في Google/Microsoft Authenticator واختر <b>Enter setup key</b>.</p><label>المفتاح السري</label><div class="v9-secret"><code>${esc(d.secret)}</code><button data-secret="${esc(d.secret)}" onclick="navigator.clipboard.writeText(this.dataset.secret);showToast('تم النسخ')">نسخ</button></div><input id="v9TotpCode" inputmode="numeric" maxlength="6" placeholder="اكتب الكود الظاهر في التطبيق"><button onclick="window.v9Enable2fa()">تأكيد وتفعيل</button></div>`;}catch(e){alert(e.message);}};
   window.v9Enable2fa=async()=>{const code=document.getElementById('v9TotpCode')?.value||'';try{await api('/api/admin/security/2fa/enable',{method:'POST',body:{code}});const u=user();if(u){u.totpEnabled=true;sessionStorage.setItem('tech_current_user',JSON.stringify(u));}toast('✅ تم تفعيل 2FA');loadSecurity();}catch(e){alert(e.message);}};
   window.v9Disable2fa=async()=>{const code=document.getElementById('v9Disable2faCode')?.value||'';if(!confirm('إلغاء المصادقة الثنائية لهذا الحساب؟'))return;try{await api('/api/admin/security/2fa/disable',{method:'POST',body:{code}});toast('تم إلغاء 2FA');loadSecurity();}catch(e){alert(e.message);}};
 
@@ -3678,7 +3669,7 @@ document.addEventListener('keydown', (event) => {
   function overrideLogin(){
     const fn=async()=>{const username=document.getElementById('adminUsername')?.value.trim()||'',password=document.getElementById('adminPassword')?.value||'';if(!username||!password)return alert('يرجى إدخال اسم المستخدم وكلمة المرور');try{const r=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});const d=await r.json();if(!r.ok)throw new Error(d.message||'بيانات الدخول غير صحيحة');if(d.mfaRequired){openMfaLogin(d.tempToken,d.user);return;}finishLogin(d);}catch(e){alert(e.message);}};fn.__v9=true;window.login=fn;
   }
-  function finishLogin(d){sessionStorage.setItem('tech_current_user',JSON.stringify(d.user));sessionStorage.setItem('tech_admin_token',d.token);window.checkAuth?.();setTimeout(()=>{injectNavAndPanels();applyPermissions();},150);toast(`مرحباً ${d.user.username}!`);}
+  function finishLogin(d){sessionStorage.setItem('tech_current_user',JSON.stringify(d.user));sessionStorage.setItem('tech_admin_token',d.token);window.checkAuth?.();setTimeout(()=>{injectNavAndPanels();applyPermissions();},150);toast(`مرحباً ${d.user.username}!`);if(d.mfaSetupRequired)setTimeout(()=>{try{window.switchTab&&window.switchTab('system');}catch(_){}toast('🔐 لازم تفعّل التحقق بخطوتين (2FA) من صفحة النظام قبل استخدام باقي اللوحة');},700);}
   function openMfaLogin(tempToken,safeUser){document.getElementById('v9Mfa')?.remove();const m=document.createElement('div');m.id='v9Mfa';m.className='v9-mfa-overlay';m.innerHTML=`<div class="v9-mfa-card"><span class="material-symbols-outlined">shield_lock</span><h3>تحقق أمني</h3><p>افتح تطبيق Authenticator واكتب الرمز المكون من 6 أرقام.</p><input id="v9MfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000"><button id="v9MfaSubmit">تأكيد الدخول</button><button class="secondary" onclick="document.getElementById('v9Mfa')?.remove()">إلغاء</button></div>`;document.body.appendChild(m);const submit=async()=>{const code=document.getElementById('v9MfaCode').value.trim();if(code.length!==6)return;try{const r=await fetch('/api/admin/login/2fa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tempToken,code})});const d=await r.json();if(!r.ok)throw new Error(d.message);m.remove();finishLogin(d);}catch(e){alert(e.message);}};document.getElementById('v9MfaSubmit').onclick=submit;document.getElementById('v9MfaCode').onkeydown=e=>{if(e.key==='Enter')submit();};setTimeout(()=>document.getElementById('v9MfaCode')?.focus(),80);}
 
   function enhanceOrderModal(){if(typeof window.openOrderDetails!=='function'||window.openOrderDetails.__v9)return;const old=window.openOrderDetails;const fn=function(id){old(id);setTimeout(()=>{const order=(window.adminOrdersCache||[]).find(o=>o._id===id),box=document.getElementById('orderDetailsContent');if(!order||!box||box.querySelector('.v9-order-admin-actions'))return;const a=document.createElement('div');a.className='v9-order-admin-actions';a.innerHTML=`<button><span class="material-symbols-outlined">print</span> طباعة فاتورة</button><button onclick="switchTab('returns');setTimeout(()=>v9LoadReturns(),50)"><span class="material-symbols-outlined">assignment_return</span> المرتجعات</button>`;a.querySelector('button').onclick=()=>printAdminInvoice(order);box.prepend(a);},0);};fn.__v9=true;window.openOrderDetails=fn;}
@@ -3872,8 +3863,8 @@ document.addEventListener('keydown', (event) => {
     parent.appendChild(panel);document.getElementById('v101CustomerSearch').addEventListener('keydown',e=>{if(e.key==='Enter')window.v101LoadCustomers(1);});
   }
   let custPage=1,custPages=1;
-  window.v101LoadCustomers=async(page=1)=>{if(!has('manage_orders'))return;const body=document.getElementById('v101CustomersBody');if(!body)return;body.innerHTML='<tr><td colspan="7">جاري التحميل...</td></tr>';try{const q=new URLSearchParams({page:String(Math.max(1,page)),limit:'25'}),search=document.getElementById('v101CustomerSearch')?.value.trim()||'';if(search)q.set('search',search);const d=await api(`/api/admin/customers?${q}`);custPage=d.page||1;custPages=d.pages||1;document.getElementById('v101CustomersCount').textContent=`${d.total||0} عميل`;document.getElementById('v101CustPage').textContent=`${custPage} / ${custPages}`;document.getElementById('v101CustPrev').disabled=custPage<=1;document.getElementById('v101CustNext').disabled=custPage>=custPages;document.getElementById('v101CustPrev').onclick=()=>window.v101LoadCustomers(custPage-1);document.getElementById('v101CustNext').onclick=()=>window.v101LoadCustomers(custPage+1);body.innerHTML=(d.customers||[]).length?d.customers.map(c=>`<tr><td><strong>${esc(c.name||'عميل')}</strong></td><td dir="ltr">${esc(c.phone||'')}</td><td><span class="v101-number-badge">${c.orders||0}</span></td><td><strong class="v101-money">${money(c.revenue)}</strong></td><td dir="ltr">${esc(c.lastOrderNumber||'—')}</td><td>${fmt(c.lastOrderAt)}</td><td><button class="v101-row-btn" onclick="window.v101OpenCustomer('${esc(c.phone)}')">فتح الملف</button></td></tr>`).join(''):'<tr><td colspan="7">لا توجد نتائج.</td></tr>';}catch(e){body.innerHTML=`<tr><td colspan="7" class="v101-error">${esc(e.message)}</td></tr>`;}};
-  window.v101OpenCustomer=async phone=>{try{const d=await api(`/api/admin/customers/${encodeURIComponent(phone)}`);document.getElementById('v101CustomerModal')?.remove();const m=document.createElement('div');m.id='v101CustomerModal';m.className='v101-modal';m.innerHTML=`<div class="v101-modal-backdrop"></div><section class="v101-modal-card"><header><div><small>ملف العميل</small><h2>${esc(d.name||'عميل')}</h2><p dir="ltr">${esc(d.phone||'')}</p></div><button class="v101-modal-close">×</button></header><div class="v101-customer-kpis"><div><small>الطلبات</small><b>${d.orders?.length||0}</b></div><div><small>إجمالي المشتريات</small><b>${money(d.revenue)}</b></div><div><small>الاستبدال والاسترجاع</small><b>${d.returns?.length||0}</b></div></div><h3>الطلبات الأخيرة</h3><div class="v101-order-list">${(d.orders||[]).map(o=>`<button onclick="document.getElementById('v101CustomerModal')?.remove();switchTab('orders');setTimeout(()=>{const q=document.getElementById('ordersSearchInput');if(q){q.value='${esc(o.orderNumber)}';loadOrders(1)}},80)"><span><b dir="ltr">${esc(o.orderNumber)}</b><small>${fmt(o.createdAt)}</small></span><strong>${money(o.total)}</strong></button>`).join('')}</div></section>`;document.body.appendChild(m);const close=()=>m.remove();m.querySelector('.v101-modal-backdrop').onclick=close;m.querySelector('.v101-modal-close').onclick=close;}catch(e){alert(e.message);}};
+  window.v101LoadCustomers=async(page=1)=>{if(!has('manage_orders'))return;const body=document.getElementById('v101CustomersBody');if(!body)return;body.innerHTML='<tr><td colspan="7">جاري التحميل...</td></tr>';try{const q=new URLSearchParams({page:String(Math.max(1,page)),limit:'25'}),search=document.getElementById('v101CustomerSearch')?.value.trim()||'';if(search)q.set('search',search);const d=await api(`/api/admin/customers?${q}`);custPage=d.page||1;custPages=d.pages||1;document.getElementById('v101CustomersCount').textContent=`${d.total||0} عميل`;document.getElementById('v101CustPage').textContent=`${custPage} / ${custPages}`;document.getElementById('v101CustPrev').disabled=custPage<=1;document.getElementById('v101CustNext').disabled=custPage>=custPages;document.getElementById('v101CustPrev').onclick=()=>window.v101LoadCustomers(custPage-1);document.getElementById('v101CustNext').onclick=()=>window.v101LoadCustomers(custPage+1);body.innerHTML=(d.customers||[]).length?d.customers.map(c=>`<tr><td><strong>${esc(c.name||'عميل')}</strong></td><td dir="ltr">${esc(c.phone||'')}</td><td><span class="v101-number-badge">${c.orders||0}</span></td><td><strong class="v101-money">${money(c.revenue)}</strong></td><td dir="ltr">${esc(c.lastOrderNumber||'—')}</td><td>${fmt(c.lastOrderAt)}</td><td><button class="v101-row-btn" data-phone="${esc(c.phone)}" onclick="window.v101OpenCustomer(this.dataset.phone)">فتح الملف</button></td></tr>`).join(''):'<tr><td colspan="7">لا توجد نتائج.</td></tr>';}catch(e){body.innerHTML=`<tr><td colspan="7" class="v101-error">${esc(e.message)}</td></tr>`;}};
+  window.v101OpenCustomer=async phone=>{try{const d=await api(`/api/admin/customers/${encodeURIComponent(phone)}`);document.getElementById('v101CustomerModal')?.remove();const m=document.createElement('div');m.id='v101CustomerModal';m.className='v101-modal';m.innerHTML=`<div class="v101-modal-backdrop"></div><section class="v101-modal-card"><header><div><small>ملف العميل</small><h2>${esc(d.name||'عميل')}</h2><p dir="ltr">${esc(d.phone||'')}</p></div><button class="v101-modal-close">×</button></header><div class="v101-customer-kpis"><div><small>الطلبات</small><b>${d.orders?.length||0}</b></div><div><small>إجمالي المشتريات</small><b>${money(d.revenue)}</b></div><div><small>الاستبدال والاسترجاع</small><b>${d.returns?.length||0}</b></div></div><h3>الطلبات الأخيرة</h3><div class="v101-order-list">${(d.orders||[]).map(o=>`<button data-order="${esc(o.orderNumber)}" onclick="const __o=this.dataset.order;document.getElementById('v101CustomerModal')?.remove();switchTab('orders');setTimeout(()=>{const q=document.getElementById('ordersSearchInput');if(q){q.value=__o;loadOrders(1)}},80)"><span><b dir="ltr">${esc(o.orderNumber)}</b><small>${fmt(o.createdAt)}</small></span><strong>${money(o.total)}</strong></button>`).join('')}</div></section>`;document.body.appendChild(m);const close=()=>m.remove();m.querySelector('.v101-modal-backdrop').onclick=close;m.querySelector('.v101-modal-close').onclick=close;}catch(e){alert(e.message);}};
 
   function injectNotificationCenter(){
     if(document.getElementById('v101Notifications'))return;const header=document.querySelector('#adminContainer header .flex.items-center.gap-2.md\\:gap-3')||document.querySelector('#adminContainer header > div:last-child');if(!header)return;

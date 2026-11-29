@@ -10,14 +10,18 @@
     "build": "npm run build:css",
     "build:css": "tailwindcss -i ./input.css -o ./style.css --minify",
     "watch:css": "tailwindcss -i ./input.css -o ./style.css --watch",
-    "generate:vapid": "node generate_vapid_keys.js"
+    "generate:vapid": "node generate_vapid_keys.js",
+    "test": "node scripts/run-tests.js",
+    "test:security": "node scripts/run-tests.js",
+    "audit:high": "npm audit --audit-level=high && npm --prefix server audit --audit-level=high",
+    "check:syntax": "node --check server/index.js && node --check app.js && node --check admin.js"
   },
   "dependencies": {
-    "cloudinary": "^2.10.0",
+    "cloudinary": "^2.11.0",
     "concurrently": "^8.2.2",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
-    "express": "^5.2.1",
+    "express": "^4.22.3",
     "express-fileupload": "^1.5.2",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.7.1",
@@ -27,6 +31,7 @@
     "@tailwindcss/container-queries": "^0.1.1",
     "@tailwindcss/forms": "^0.5.7",
     "autoprefixer": "^10.4.19",
+    "jsdom": "^31.0.1",
     "postcss": "^8.4.39",
     "tailwindcss": "^3.4.19"
   }
