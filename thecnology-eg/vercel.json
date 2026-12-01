@@ -1,0 +1,348 @@
+{
+  "version": 2,
+  "cleanUrls": true,
+  "builds": [
+    {
+      "src": "server/index.js",
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": [
+          "*.html"
+        ]
+      }
+    },
+    {
+      "src": "*.html",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "*.js",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "*.css",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "*.{png,webp,svg,ico,jpg,jpeg}",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "*.json",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "fonts/**",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "assets/**",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "vendor/**",
+      "use": "@vercel/static"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "headers": {
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(self)",
+        "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+        "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
+        "Content-Security-Policy": "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+        "Content-Security-Policy-Report-Only": "default-src 'self'; script-src 'self' 'sha256-ScVb72Sg6EBPa4qyujF5+vD3s3Kw2hs3DRh6W7LqCNI=' 'sha256-IDhfce09i+vddJDk0Q/NErmwCXCtfVZRXp+MxXmOomY=' 'sha256-mJDbouy0BJebtYjlPdgRZW96/MzcYeqJZmDPN0vbl/s=' 'sha256-lgV9J511rqD+HD9bHlobPAkjj+hq8+dbs0J6GParStA=' 'sha256-IUyHcdbhLk89sArj3+qYxOZapdSmd+j9Z3ThKGWRz5I=' 'sha256-wFOYgYzc5ohopEUJtwYhG71Vzgk+q4/dWvzdNhqU7cg=' 'sha256-IVQAX9mtdZ0y3yGbZZKCLhKNzoGxScNmmyfxGBD7Mfc=' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-src https://www.youtube-nocookie.com; report-uri /api/csp-report"
+      },
+      "continue": true
+    },
+    {
+      "src": "/(admin|admin\\.html)",
+      "headers": {
+        "X-Robots-Tag": "noindex, nofollow"
+      },
+      "continue": true
+    },
+    {
+      "src": "/api/(.*)",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/(facebook|instagram|whatsapp|tiktok|telegram|youtube|qr)(.*)",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/campaign-(.*)",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/(.*\\.html)",
+      "dest": "/$1"
+    },
+    {
+      "src": "/(.*\\.js)",
+      "dest": "/$1"
+    },
+    {
+      "src": "/(.*\\.css)",
+      "dest": "/$1"
+    },
+    {
+      "src": "/(.*\\.(?:png|webp|svg|ico|jpg|jpeg))",
+      "dest": "/$1"
+    },
+    {
+      "src": "/(.*\\.json)",
+      "dest": "/$1"
+    },
+    {
+      "src": "/vendor/(.*)",
+      "dest": "/vendor/$1"
+    },
+    {
+      "src": "/fonts/(.*)",
+      "dest": "/fonts/$1"
+    },
+    {
+      "src": "/assets/(.*)",
+      "dest": "/assets/$1"
+    },
+    {
+      "src": "/robots\\.txt",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/sitemap\\.xml",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/privacy",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/shipping-policy",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/returns-policy",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/warranty",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/terms",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/offers/?",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/c/([^/]+)/?",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/p/(.*)",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/products/([^/]+)/?",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/products",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/programs/?",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/programs/([^/]+)/?",
+      "dest": "server/index.js"
+    },
+    {
+      "src": "/maintenance",
+      "dest": "/maintenance.html"
+    },
+    {
+      "src": "/services",
+      "dest": "/services.html"
+    },
+    {
+      "src": "/admin",
+      "dest": "/admin.html"
+    },
+    {
+      "src": "/",
+      "dest": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/p/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/products",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/products/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/programs(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/maintenance",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/services",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/admin",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)\\.(html|js|css|json)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)\\.(png|jpg|jpeg|webp|svg|ico)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=86400, stale-while-revalidate=604800"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=(self)"
+        },
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "same-origin-allow-popups"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+        },
+        {
+          "key": "Content-Security-Policy-Report-Only",
+          "value": "default-src 'self'; script-src 'self' 'sha256-ScVb72Sg6EBPa4qyujF5+vD3s3Kw2hs3DRh6W7LqCNI=' 'sha256-IDhfce09i+vddJDk0Q/NErmwCXCtfVZRXp+MxXmOomY=' 'sha256-mJDbouy0BJebtYjlPdgRZW96/MzcYeqJZmDPN0vbl/s=' 'sha256-lgV9J511rqD+HD9bHlobPAkjj+hq8+dbs0J6GParStA=' 'sha256-IUyHcdbhLk89sArj3+qYxOZapdSmd+j9Z3ThKGWRz5I=' 'sha256-wFOYgYzc5ohopEUJtwYhG71Vzgk+q4/dWvzdNhqU7cg=' 'sha256-IVQAX9mtdZ0y3yGbZZKCLhKNzoGxScNmmyfxGBD7Mfc=' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-src https://www.youtube-nocookie.com; report-uri /api/csp-report"
+        }
+      ]
+    },
+    {
+      "source": "/(admin|admin\\.html)",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
+        }
+      ]
+    },
+    {
+      "source": "/vendor/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/fonts/(.*)\\.woff2",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/backup",
+      "schedule": "0 2 * * *"
+    }
+  ]
+}

@@ -34,6 +34,7 @@
     <link rel="stylesheet" href="redesign-tokens.css">
     <link rel="stylesheet" href="redesign.css">
     <link rel="stylesheet" href="redesign-app.css">
+    <link rel="stylesheet" href="/share.css">
     
     <!-- FontAwesome (Non-Blocking) -->
     <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css" media="print" onload="this.media='all'">
@@ -82,6 +83,9 @@
                     href="/products">المنتجات</a>
             </nav>
             <div class="flex items-center gap-3">
+                <button type="button" class="ts-btn" data-share data-share-url="/" data-share-title="TECHNOLOGY STORE" data-share-subtitle="مشاركة الصفحة الرئيسية" aria-label="مشاركة الصفحة" title="مشاركة الصفحة">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg>
+                </button>
                 <!-- Theme Toggle Button -->
                 <button onclick="toggleTheme()" class="p-2 rounded-full bg-surface-container-high border border-outline-variant text-on-surface hover:text-primary hover:border-primary/50 transition-all shadow-sm" aria-label="Toggle Theme">
                     <!-- Sun Icon (shown in dark mode) -->
@@ -165,31 +169,36 @@
                 <p>اختار القسم وابدأ تتصفح المنتجات المتاحة.</p>
             </div>
             <div class="home-feature-grid rd-bento">
-                <a href="/products?category=Laptops" class="home-feature-card rd-tile rd-tile--wide">
+                <a href="/products/laptops" class="home-feature-card rd-tile rd-tile--wide">
+                    <button type="button" class="ts-btn ts-corner" data-share data-share-url="/products/laptops" data-share-title="لابتوبات" data-share-subtitle="مشاركة القسم" aria-label="مشاركة لابتوبات" title="مشاركة لابتوبات"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg></button>
                     <span class="rd-tile-icon"><i class="fas fa-laptop" aria-hidden="true"></i></span>
                     <h3>لابتوبات</h3>
                     <p>لابتوبات للدراسة والشغل والجيمنج.</p>
                     <span class="rd-tile-go">شاهد المنتجات <i class="fas fa-arrow-left" aria-hidden="true"></i></span>
                 </a>
-                <a href="/products?category=Desktops" class="home-feature-card rd-tile rd-tile--wide">
+                <a href="/products/desktops" class="home-feature-card rd-tile rd-tile--wide">
+                    <button type="button" class="ts-btn ts-corner" data-share data-share-url="/products/desktops" data-share-title="تجميعات احترافية" data-share-subtitle="مشاركة القسم" aria-label="مشاركة تجميعات احترافية" title="مشاركة تجميعات احترافية"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg></button>
                     <span class="rd-tile-icon"><i class="fas fa-microchip" aria-hidden="true"></i></span>
                     <h3>تجميعات احترافية</h3>
                     <p>أجهزة الجيمنج والمونتاج المجهزة بالكامل.</p>
                     <span class="rd-tile-go">شاهد المنتجات <i class="fas fa-arrow-left" aria-hidden="true"></i></span>
                 </a>
-                <a href="/products?category=Monitors" class="home-feature-card rd-tile">
+                <a href="/products/monitors" class="home-feature-card rd-tile">
+                    <button type="button" class="ts-btn ts-corner" data-share data-share-url="/products/monitors" data-share-title="شاشات" data-share-subtitle="مشاركة القسم" aria-label="مشاركة شاشات" title="مشاركة شاشات"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg></button>
                     <span class="rd-tile-icon"><i class="fas fa-tv" aria-hidden="true"></i></span>
                     <h3>شاشات</h3>
                     <p>شاشات للمكتب والجيمنج والمونتاج.</p>
                     <span class="rd-tile-go">شاهد المنتجات <i class="fas fa-arrow-left" aria-hidden="true"></i></span>
                 </a>
-                <a href="/products?category=Networking" class="home-feature-card rd-tile">
+                <a href="/products/networking" class="home-feature-card rd-tile">
+                    <button type="button" class="ts-btn ts-corner" data-share data-share-url="/products/networking" data-share-title="أنظمة شبكات" data-share-subtitle="مشاركة القسم" aria-label="مشاركة أنظمة شبكات" title="مشاركة أنظمة شبكات"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg></button>
                     <span class="rd-tile-icon"><i class="fas fa-network-wired" aria-hidden="true"></i></span>
                     <h3>أنظمة شبكات</h3>
                     <p>راوترات وسويتشات وكابلات جاهزة للتركيب.</p>
                     <span class="rd-tile-go">شاهد المنتجات <i class="fas fa-arrow-left" aria-hidden="true"></i></span>
                 </a>
-                <a href="/products?category=Surveillance" class="home-feature-card rd-tile">
+                <a href="/products/surveillance" class="home-feature-card rd-tile">
+                    <button type="button" class="ts-btn ts-corner" data-share data-share-url="/products/surveillance" data-share-title="أنظمة المراقبة" data-share-subtitle="مشاركة القسم" aria-label="مشاركة أنظمة المراقبة" title="مشاركة أنظمة المراقبة"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.6" y1="13.5" x2="15.4" y2="17.5"/><line x1="15.4" y1="6.5" x2="8.6" y2="10.5"/></svg></button>
                     <span class="rd-tile-icon"><i class="fas fa-video" aria-hidden="true"></i></span>
                     <h3>أنظمة المراقبة</h3>
                     <p>كاميرات مراقبة وتجهيزات أمنية متكاملة.</p>
@@ -293,7 +302,9 @@
     </footer>
 <script src="merch-ranking.js" defer></script>
 <script src="occasions-themes.js" defer></script>
-<script src="app.js" defer></script>
+<script src="/vendor/qrcode/qrcode.min.js"></script>
+<script src="/share.js" defer></script>
+<script src="/app.js" defer></script>
     <script src="tour.js" defer></script>
 </body>
 

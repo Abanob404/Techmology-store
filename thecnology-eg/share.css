@@ -1,0 +1,280 @@
+/* ============================================================
+   TechShare — share sheet + QR (v2.9.10)
+   Self-contained styles for the share dialog used on every page.
+   ============================================================ */
+.ts-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10060;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  direction: rtl;
+}
+.ts-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(4, 10, 16, 0.62);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.ts-sheet {
+  position: relative;
+  width: min(100%, 460px);
+  max-height: min(92dvh, 860px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid rgb(var(--color-outline-variant, 60 72 84) / 0.38);
+  border-radius: 22px;
+  background: rgb(var(--color-surface-container-highest, 20 29 36));
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.55);
+  color: rgb(var(--color-on-surface, 232 241 247));
+  font-family: inherit;
+  animation: ts-pop 0.22s ease-out;
+}
+@keyframes ts-pop {
+  from { transform: translateY(14px) scale(0.98); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.ts-sheet > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.ts-sheet > header small {
+  display: block;
+  color: rgb(var(--color-on-surface-variant, 176 190 201));
+  font-size: 0.75rem;
+  margin-bottom: 3px;
+}
+.ts-sheet > header h3 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 800;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.ts-close {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  border: 1px solid rgb(var(--color-outline-variant, 60 72 84) / 0.5);
+  background: rgb(var(--color-surface-container-high, 31 42 51));
+  color: rgb(var(--color-on-surface, 232 241 247));
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.ts-close:hover { color: rgb(var(--color-primary, 119 201 255)); }
+
+.ts-linkrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.ts-linkrow input {
+  flex: 1;
+  min-width: 0;
+  direction: ltr;
+  text-align: left;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1.5px solid rgb(var(--color-outline-variant, 60 72 84) / 0.6);
+  background: rgb(var(--color-surface-container, 24 33 41));
+  color: rgb(var(--color-on-surface, 232 241 247));
+}
+.ts-linkrow input:focus {
+  outline: 0;
+  border-color: rgb(var(--color-primary, 119 201 255));
+}
+.ts-copybtn {
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 12px;
+  padding: 11px 16px;
+  font-weight: 800;
+  font-size: 0.85rem;
+  cursor: pointer;
+  background: rgb(var(--color-primary, 119 201 255));
+  color: #06283b;
+  transition: filter 0.15s;
+}
+.ts-copybtn:hover { filter: brightness(1.08); }
+.ts-copybtn.is-copied { background: #34d399; color: #052e1f; }
+
+.ts-qrbox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  background: #ffffff;
+  border-radius: 18px;
+  padding: 16px 14px 14px;
+  margin-bottom: 14px;
+}
+.ts-qrbox canvas {
+  display: block;
+  width: 216px;
+  height: 216px;
+  image-rendering: pixelated;
+  border-radius: 6px;
+}
+.ts-qr-caption {
+  margin: 0;
+  color: #334155;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-align: center;
+}
+.ts-qr-dl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 800;
+  padding: 8px 18px;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background 0.15s;
+}
+.ts-qr-dl:hover { background: #1e293b; }
+
+.ts-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ts-grid a,
+.ts-grid button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 4px 10px;
+  border-radius: 14px;
+  border: 1px solid rgb(var(--color-outline-variant, 60 72 84) / 0.35);
+  background: rgb(var(--color-surface-container, 24 33 41));
+  color: rgb(var(--color-on-surface, 232 241 247));
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s;
+  font-family: inherit;
+}
+.ts-grid a:hover,
+.ts-grid button:hover {
+  transform: translateY(-2px);
+  border-color: rgb(var(--color-primary, 119 201 255) / 0.6);
+}
+.ts-grid i, .ts-grid svg { font-size: 1.35rem; width: 22px; height: 22px; }
+.ts-grid .wa i { color: #25d366; }
+.ts-grid .fb i { color: #5b9dff; }
+.ts-grid .tg i { color: #54b7e8; }
+
+.ts-system {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid rgb(var(--color-outline-variant, 60 72 84) / 0.4);
+  background: rgb(var(--color-surface-container, 24 33 41));
+  color: rgb(var(--color-on-surface, 232 241 247));
+  font-weight: 800;
+  font-size: 0.88rem;
+  cursor: pointer;
+  font-family: inherit;
+}
+.ts-system:hover { color: rgb(var(--color-primary, 119 201 255)); }
+.ts-system svg { width: 20px; height: 20px; flex: none; display: block; }
+
+/* Small circular share button used in headers and on cards */
+.ts-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid rgb(var(--color-outline-variant, 60 72 84) / 0.55);
+  background: rgb(var(--color-surface-container-high, 31 42 51));
+  color: rgb(var(--color-on-surface, 232 241 247));
+  border-radius: 999px;
+  padding: 8px;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, transform 0.15s;
+  font-family: inherit;
+}
+.ts-btn:hover {
+  color: rgb(var(--color-primary, 119 201 255));
+  border-color: rgb(var(--color-primary, 119 201 255) / 0.6);
+  transform: translateY(-1px);
+}
+.ts-btn svg { width: 18px; height: 18px; display: block; }
+.ts-btn.ts-btn--label { padding: 8px 14px; font-size: 0.82rem; font-weight: 800; }
+
+/* Share button pinned to the corner of a tile/card */
+.ts-corner {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 5;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background: rgba(10, 18, 26, 0.72);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #e8f1f7;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.ts-corner:hover { color: #77c9ff; background: rgba(10, 18, 26, 0.9); }
+
+.ts-toast {
+  position: fixed;
+  bottom: 26px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10080;
+  background: #0f172a;
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 10px 22px;
+  font-size: 0.85rem;
+  font-weight: 800;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  animation: ts-pop 0.18s ease-out;
+  pointer-events: none;
+}
+
+/* Cards/tiles that host a corner share button */
+.home-feature-card, .service-card, .tech-prog-card { position: relative; }
+.service-card h3 .ts-btn { vertical-align: middle; margin-inline-start: 8px; width: 34px; height: 34px; padding: 0; }
+.tech-maint-panel h2 .ts-btn, .tech-maint-side h2 .ts-btn { vertical-align: middle; margin-inline-start: 8px; width: 32px; height: 32px; padding: 0; }
+
+@media (max-width: 640px) {
+  .ts-overlay { padding: 0; align-items: end; }
+  .ts-sheet {
+    width: 100%;
+    max-height: 94dvh;
+    border-radius: 22px 22px 0 0;
+    padding: 16px 14px calc(16px + env(safe-area-inset-bottom));
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+  .ts-grid { gap: 6px; }
+}
