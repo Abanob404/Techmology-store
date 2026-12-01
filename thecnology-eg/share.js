@@ -155,7 +155,7 @@
   }
   function onKey(e) { if (e.key === 'Escape') close(); }
 
-  function open(opts) {
+  function openNow(opts) {
     opts = opts || {};
     close();
     var url = cleanUrl(opts.url || window.location.href);
@@ -256,6 +256,28 @@
       subtitle: btn.getAttribute('data-share-subtitle') || 'رابط قصير جاهز للمشاركة'
     });
   }, true);
+
+  /* v2.9.11: load share.css and the QR encoder on demand, so the dialog is always styled
+     (even on pages whose HTML forgot the link) and pages do not download the QR library up front. */
+  var assetsPromise = null;
+  function loadAssets() {
+    if (assetsPromise) return assetsPromise;
+    var tasks = [];
+    var hasCss = false;
+    Array.prototype.forEach.call(document.querySelectorAll('link[rel="stylesheet"]'), function (l) { if (/share\.css/.test(l.getAttribute('href') || '')) hasCss = true; });
+    if (!hasCss) tasks.push(new Promise(function (res) {
+      var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/share.css?v=2911';
+      l.onload = res; l.onerror = res; document.head.appendChild(l); setTimeout(res, 2500);
+    }));
+    if (!qrAvailable()) tasks.push(new Promise(function (res) {
+      var s = document.createElement('script'); s.src = '/vendor/qrcode/qrcode.min.js'; s.async = true;
+      s.onload = res; s.onerror = res; document.head.appendChild(s); setTimeout(res, 2500);
+    }));
+    assetsPromise = Promise.all(tasks).then(function () { return true; });
+    return assetsPromise;
+  }
+  function open(opts) { return loadAssets().then(function () { openNow(opts); }); }
+  setTimeout(function () { var i = window.requestIdleCallback || function (f) { return setTimeout(f, 1500); }; i(function () { loadAssets(); }); }, 0);
 
   window.TechShare = {
     open: open,

@@ -22,10 +22,11 @@
     <link rel="stylesheet" href="/redesign-tokens.css">
     <link rel="stylesheet" href="/redesign.css">
     <link rel="stylesheet" href="/redesign-app.css">
+<link rel="stylesheet" href="/share.css">
     <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css" media="print" onload="this.media='all'">
   <title>البرامج والمواقع الجاهزة | Technology Store</title>
   <script>try{document.documentElement.classList.toggle('dark',localStorage.getItem('theme')!=='light')}catch(_){}</script>
-  <script>try{if(document.getElementById&&location.pathname.replace(/\/$/,'')==='/programs')window.__progEarly=fetch('/api/programs',{cache:'no-store'}).catch(function(){return null})}catch(_){}</script>
+  <script>try{if(document.getElementById&&location.pathname.replace(/\/$/,'')==='/programs')window.__progEarly=fetch('/api/programs').catch(function(){return null})}catch(_){}</script>
 </head>
 <body class="tech-prog-page bg-background text-on-surface font-body-md antialiased" data-page="programs">
     <header
@@ -113,7 +114,6 @@
 </main>
 <footer class="tech-prog-footer"><div><img src="/logo.webp" width="150" height="45" alt="Technology Store"><span>برامج ومواقع جاهزة لشغلك.</span></div><nav><a href="/products">تصفح المنتجات</a><a href="/services">كل الخدمات</a><a href="/">الرئيسية</a><a href="https://wa.me/201515664919" target="_blank" rel="noopener noreferrer">تواصل واتساب</a></nav></footer>
 <script src="/occasions-themes.js" defer></script>
-<script src="/vendor/qrcode/qrcode.min.js"></script>
 <script src="/share.js" defer></script>
 <script src="/app.js" defer></script>
 <script src="/programs.js" defer></script>

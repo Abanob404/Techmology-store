@@ -1,4 +1,4 @@
-const CACHE_NAME = 'technology-store-v11-9-10-share-sections-qr';
+const CACHE_NAME = 'technology-store-v11-9-11-share-css-programs-speed';
 const APP_SHELL = [
   '/',
   '/products',
@@ -6,6 +6,7 @@ const APP_SHELL = [
   '/app.js',
   '/merch-ranking.js',
   '/enhancements.css',
+  '/share.css',
   '/redesign-tokens.css',
   '/redesign.css','/redesign-app.css','/redesign-admin.css',
   '/style.css',

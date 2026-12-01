@@ -2598,7 +2598,7 @@ app.get('/api/programs', async (req, res) => {
     const q = { hidden: { $ne: true } };
     if (req.query.type === 'software' || req.query.type === 'website') q.type = req.query.type;
     const [list, wa] = await Promise.all([Program.find(q).sort({ order: 1, createdAt: 1 }).lean(), programWhatsAppNumber()]);
-    res.set('Cache-Control', 'no-store').json({ programs: list.map(p => publicProgram(p, wa)) });
+    res.set('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300').json({ programs: list.map(p => publicProgram(p, wa)) });
   } catch (err) { console.error('[route-error]', err); res.status(503).json({ message: 'قسم البرامج غير متاح مؤقتًا' }); }
 });
 app.get('/api/programs/:slug', async (req, res) => {

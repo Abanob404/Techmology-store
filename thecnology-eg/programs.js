@@ -5,7 +5,7 @@ const byId = id => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const TYPE_LABEL = { software: 'برنامج', website: 'موقع جاهز' };
 const WA_ICON = '💬';
-async function api(url) { const r = await fetch(url, { cache: 'no-store' }); let d = {}; try { d = await r.json(); } catch (_) {} if (!r.ok) throw Object.assign(new Error(d.message || 'تعذر الاتصال بالخادم'), { status: r.status }); return d; }
+async function api(url) { const r = await fetch(url); let d = {}; try { d = await r.json(); } catch (_) {} if (!r.ok) throw Object.assign(new Error(d.message || 'تعذر الاتصال بالخادم'), { status: r.status }); return d; }
 function showError(msg) { const b = byId('progError'); if (!b) return; b.textContent = msg || ''; b.hidden = !msg; }
 function setupNav() {
   let timer;
@@ -67,7 +67,7 @@ function setImg(img, url, widths, sizes, opts = {}) {
 function card(p, idx) {
   const a = el('article', 'tech-prog-card');
   const link = el('a', 'tech-prog-card-img'); link.href = '/programs/' + encodeURIComponent(p.slug); link.setAttribute('aria-label', p.name);
-  if (p.images[0]) { const img = el('img'); img.alt = p.name; setImg(img, p.images[0], [480, 960], '(min-width:1024px) 400px, (min-width:640px) 48vw, 92vw', { w: 960, h: 540, eager: idx === 0 }); link.append(img); } else link.append(el('span', 'tech-prog-noimg', '🖥️'));
+  if (p.images[0]) { const img = el('img'); img.alt = p.name; setImg(img, p.images[0], [360, 480, 720], '(min-width:1024px) 400px, (min-width:640px) 48vw, 92vw', { w: 960, h: 540, eager: idx === 0 }); link.append(img); } else link.append(el('span', 'tech-prog-noimg', '🖥️'));
   const body = el('div', 'tech-prog-card-body');
   const bw = el('div', 'tech-prog-badges'); bw.append(el('span', 'tech-prog-badge', TYPE_LABEL[p.type] || 'برنامج')); if (p.offerLabel) bw.append(el('span', 'tech-prog-offer', p.offerLabel)); else if (p.discountPercent) bw.append(el('span', 'tech-prog-offer', 'خصم ' + p.discountPercent + '%')); body.append(bw);
   const h = el('h2'); const hl = el('a', '', p.name); hl.href = link.href; h.append(hl); body.append(h);
