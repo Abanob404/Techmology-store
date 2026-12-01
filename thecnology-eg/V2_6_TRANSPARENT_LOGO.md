@@ -1,2 +1,0 @@
-# v2.6 - transparent lockup logo
-Built on v2.5. logo-par.png (1536x1024, transparent) cropped to the artwork + 14px margin (1139x341), saved as lossless logo.webp. main-banner.webp = the logo centered on a transparent 1200x600 canvas (the hero frame supplies the theme background). Dark tile / rounded-xl removed from all logo imgs. Header logo h-9 (mobile) / h-12 (md+), about 120-160px wide. Favicon/PWA icons unchanged. sw cache bumped. Server and app JS unchanged. A custom logo saved in admin settings still overrides logo.webp via app.js.
