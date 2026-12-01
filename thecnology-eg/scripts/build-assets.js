@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * v2.9.14 asset builder.
+ * v2.9.15 asset builder.
  *
  * Produces the two files the pages actually load:
  *   bundle/<name>.min.css   one minified stylesheet per page group (same cascade order as the old <link> list)
@@ -17,7 +17,7 @@ const { minify } = require('terser');
 
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
-const VERSION = '2.9.14';
+const VERSION = '2.9.15';
 
 // Exact stylesheet order each page used before the bundle, so the cascade is unchanged.
 const COMMON = [

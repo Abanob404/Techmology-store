@@ -4,6 +4,7 @@
 const byId = id => document.getElementById(id);
 const statuses = {new:'تم استلام الطلب',contacted:'تم التواصل مع العميل',inspecting:'جاري فحص المشكلة',waiting_parts:'بانتظار قطع الغيار',repairing:'جاري تنفيذ الصيانة',ready:'جاهز للاستلام',completed:'اكتملت الصيانة',cancelled:'تم إلغاء الطلب'};
 let catalog = { categories: [], services: [] };
+const setText = (id,v) => {const n=byId(id);if(n)n.textContent=v;};
 const toggle = (node, show) => {if(node)node.hidden=!show;};
 const cleanPhone = x => String(x||'').replace(/\D/g,'').slice(0,20);
 const validPhone = x => /^[0-9]{10,15}$/.test(cleanPhone(x));
@@ -73,24 +74,24 @@ async function loadCatalog(){
   const data=await api('/api/maintenance/catalog');
   if(!Array.isArray(data.categories)||!Array.isArray(data.services))throw new Error('بيانات الخدمات غير مكتملة');
   catalog=data;
-  byId('maintHeroTitle').textContent=data.heroTitle||'جهازك محتاج صيانة؟ إحنا معاك.';
-  byId('maintHeroDescription').textContent=data.heroDescription||'';
-  byId('types-title').textContent=data.sectionTitle||'بنساعدك في إيه؟';
-  byId('maintSectionDescription').textContent=data.sectionDescription||'';
-  byId('techMaintPrimaryCta').textContent=data.primaryCta||'اطلب صيانة الآن';
-  byId('techMaintSecondaryCta').textContent=data.secondaryCta||'متابعة طلب سابق';
-  byId('form-heading').textContent=data.requestTitle||'سجّل طلب صيانة';
-  byId('techMaintRequestDescription').textContent=data.requestDescription||'';
-  byId('techMaintTrackTitle').textContent=data.trackTitle||'تابع حالة الصيانة';
-  byId('techMaintTrackDescription').textContent=data.trackDescription||'';
-  byId('techMaintFooterTagline').textContent=data.footerTagline||'';
+  setText('maintHeroTitle',data.heroTitle||'جهازك محتاج صيانة؟ إحنا معاك.');
+  setText('maintHeroDescription',data.heroDescription||'');
+  setText('types-title',data.sectionTitle||'بنساعدك في إيه؟');
+  setText('maintSectionDescription',data.sectionDescription||'');
+  setText('techMaintPrimaryCta',data.primaryCta||'اطلب صيانة الآن');
+  setText('techMaintSecondaryCta',data.secondaryCta||'متابعة طلب سابق');
+  setText('form-heading',data.requestTitle||'سجّل طلب صيانة');
+  setText('techMaintRequestDescription',data.requestDescription||'');
+  setText('techMaintTrackTitle',data.trackTitle||'تابع حالة الصيانة');
+  setText('techMaintTrackDescription',data.trackDescription||'');
+  setText('techMaintFooterTagline',data.footerTagline||'');
   toggle(byId('techMaintHeroVisual'),data.showHeroVisual!==false);
   document.querySelector('.tech-maint-hero')?.classList.toggle('tech-maint-hero--no-visual',data.showHeroVisual===false);
-  byId('techMaintPriceNotice').textContent=data.showPrices!==false?'الأسعار المعروضة استرشادية ويتم تأكيدها قبل التنفيذ':'التكلفة تُحدد بعد التواصل والفحص';
-  const highlights=byId('techMaintHighlights');highlights.replaceChildren();
-  (Array.isArray(data.highlights)?data.highlights:[]).forEach(t=>{const span=document.createElement('span');span.textContent='✓ '+t;highlights.append(span);});
-  const steps=byId('techMaintProcessSteps');steps.replaceChildren();
-  (Array.isArray(data.processSteps)?data.processSteps:[]).forEach(t=>{const li=document.createElement('li');li.textContent=t;steps.append(li);});
+  setText('techMaintPriceNotice',data.showPrices!==false?'الأسعار المعروضة استرشادية ويتم تأكيدها قبل التنفيذ':'التكلفة تُحدد بعد التواصل والفحص');
+  const highlights=byId('techMaintHighlights');if(highlights){highlights.replaceChildren();
+  (Array.isArray(data.highlights)?data.highlights:[]).forEach(t=>{const span=document.createElement('span');span.textContent='✓ '+t;highlights.append(span);});}
+  const steps=byId('techMaintProcessSteps');if(steps){steps.replaceChildren();
+  (Array.isArray(data.processSteps)?data.processSteps:[]).forEach(t=>{const li=document.createElement('li');li.textContent=t;steps.append(li);});}
   const selector=byId('maintServiceType');selector.replaceChildren(new Option('اختار قسم الصيانة',''));
   visibleCategories().forEach(c=>selector.add(new Option(c.title,c.id)));
   if(visibleCategories().length)selectCategory(visibleCategories()[0].id);
