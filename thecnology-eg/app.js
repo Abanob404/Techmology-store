@@ -646,10 +646,15 @@ async function fetchProducts() {
     try {
         // Mobile-first performance: المنتجات هي أهم محتوى مرئي، لذلك لا نؤخر عرضها بسبب
         // الإحصائيات أو الأقسام أو إعدادات إضافية يمكن تحميلها بعد أول رسم للصفحة.
-        const productsPromise = fetch(API_URL).then(r => {
+        // v2.9.14: the <head> starts this request during HTML parse (window.__techProductsPrefetch),
+        // so the catalog no longer waits for app.js to download and execute. Falls back to a direct
+        // fetch when the prefetch is missing or failed.
+        const fetchProductsNow = () => fetch(API_URL).then(r => {
             if (!r.ok) throw new Error(`Products API ${r.status}`);
             return r.json();
         });
+        const productsPromise = (window.__techProductsPrefetch || Promise.resolve(null))
+            .then(data => data || fetchProductsNow());
         const settingsPromise = fetch(`${BASE_URL}/api/settings`).then(r => r.ok ? r.json() : ({})).catch(() => ({}));
         let analyticsPromise = null;
 

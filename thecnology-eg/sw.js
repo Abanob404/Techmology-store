@@ -1,9 +1,14 @@
-const CACHE_NAME = 'technology-store-v11-9-13-product-urls';
+const CACHE_NAME = 'technology-store-v11-9-14-pagespeed';
 const APP_SHELL = [
   '/',
   '/products',
   '/services',
-  '/app.js',
+  '/app.min.js',
+  '/share.min.js',
+  '/bundle-catalog.min.css',
+  '/bundle-services.min.css',
+  '/bundle-maintenance.min.css',
+  '/bundle-programs.min.css',
   '/merch-ranking.js',
   '/enhancements.css',
   '/share.css',

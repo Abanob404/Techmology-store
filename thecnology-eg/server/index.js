@@ -1625,7 +1625,9 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
         let preloadTags = '';
         topProducts.slice(0, 2).forEach(p => {
           if (p.image && !p.image.includes('placehold.co')) {
-            const url = p.image.replace('/upload/', '/upload/w_220,h_220,c_fit,q_auto,f_auto/');
+            // v2.9.14: match the URL app.js builds for the card image (getOptimizedImageUrl(…, 400, 400)),
+            // otherwise the preload is thrown away and the LCP image is discovered late.
+            const url = p.image.replace('/upload/', '/upload/w_400,h_400,c_fit,q_auto:good,f_auto/');
             preloadTags += `<link rel="preload" as="image" href="${escapeHtmlAttr(url)}" fetchpriority="high">\n`;
           }
         });
