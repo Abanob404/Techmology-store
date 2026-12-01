@@ -1,4 +1,4 @@
-const CACHE_NAME = 'technology-store-v11-9-11-share-css-programs-speed';
+const CACHE_NAME = 'technology-store-v11-9-12-share-css-programs-speed';
 const APP_SHELL = [
   '/',
   '/products',
