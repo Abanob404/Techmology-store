@@ -1,0 +1,78 @@
+/* v2.9.6: occasion themes — polished themed banner, greeting and slow themed particles.
+   Pure CSS/SVG: no images, transform+opacity animations only, pauses when the tab is hidden,
+   and fully disabled under prefers-reduced-motion. Themed colors are fixed (not theme vars),
+   so the banner reads the same in light and dark mode. */
+
+/* ---------- particles ---------- */
+.occ-fx-layer{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:46;contain:strict}
+.occ-fx-layer.occ-fx-preview{z-index:100000}
+.occ-fx-layer .occ-p{position:absolute;display:block;background-size:contain;background-repeat:no-repeat;background-position:center;pointer-events:none;will-change:transform,opacity}
+.occ-p-fall{left:var(--x);top:-6vh;width:var(--size);height:var(--size);opacity:0;animation:occThemeFall var(--duration) linear infinite;animation-delay:var(--delay)}
+@keyframes occThemeFall{
+  0%{transform:translate3d(0,-2vh,0) rotate(0deg);opacity:0}
+  8%{opacity:.92}
+  25%{transform:translate3d(var(--sway),26vh,0) rotate(var(--rot))}
+  50%{transform:translate3d(calc(var(--sway) * -.6),54vh,0) rotate(0deg)}
+  75%{transform:translate3d(var(--sway),80vh,0) rotate(var(--rot))}
+  100%{transform:translate3d(0,112vh,0) rotate(0deg);opacity:.22}
+}
+.occ-p-float{left:var(--x);bottom:-8vh;width:var(--size);height:var(--size);opacity:0;animation:occThemeFloat var(--duration) linear infinite;animation-delay:var(--delay)}
+@keyframes occThemeFloat{
+  0%{transform:translate3d(0,0,0);opacity:0}
+  10%{opacity:.85}
+  50%{transform:translate3d(var(--sway),-55vh,0)}
+  100%{transform:translate3d(0,-112vh,0);opacity:.15}
+}
+.occ-p-twinkle{left:var(--x);top:var(--y);width:var(--size);height:var(--size);opacity:.2;animation:occThemeTwinkle var(--duration) ease-in-out infinite;animation-delay:var(--delay)}
+@keyframes occThemeTwinkle{0%,100%{opacity:.15;transform:scale(.68)}50%{opacity:.95;transform:scale(1.08)}}
+body.occ-fx-paused .occ-fx-layer .occ-p{animation-play-state:paused}
+@media (prefers-reduced-motion:reduce){.occ-fx-layer{display:none!important}.occ-banner-decor{animation:none!important}}
+
+/* ---------- themed promo banner ---------- */
+.occ-banner-decor{position:absolute;inset-inline-end:10px;bottom:2px;height:46px;z-index:0;pointer-events:none;filter:drop-shadow(0 3px 6px rgba(0,0,0,.25));animation:occDecorBob 5.5s ease-in-out infinite}
+.occ-banner-decor svg{height:100%;width:auto;display:block}
+@keyframes occDecorBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+.occ-banner-icon{display:inline-flex;width:22px;height:22px;flex:none}
+.occ-banner-icon svg{width:100%;height:100%;display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}
+
+.store-promo-banner.occ-themed .store-promo-banner__inner{overflow:hidden}
+
+/* per-theme palettes */
+
+/* themed greeting pill */
+.seasonal-greeting.occ-greet{background:var(--rd-grad);color:#fff;border:none;font-weight:900}
+
+/* admin preview wrapper: renders the real storefront banner markup inside a card */
+.occ-preview{margin-top:6px;pointer-events:none}
+.occ-preview .store-promo-banner{width:100%;margin:0;padding-top:0}
+
+@media (max-width:640px){
+  .store-promo-banner.occ-themed .store-promo-banner__inner{padding-inline-end:46px}
+  .occ-banner-decor{height:32px;opacity:.7;inset-inline-end:6px}
+}
+
+/* ---------- v2.9.7: site-wide placement ---------- */
+/* Stack (greeting strip + banner) lives inside the fixed header, so it is at the very top of every page. */
+.occ-top-stack{width:100%;max-width:var(--container-max,1280px);margin:0 auto;padding:0 16px;box-sizing:border-box;display:flex;flex-direction:column;align-items:stretch}
+.occ-top-stack:empty{display:none}
+.store-promo-banner.in-header{width:100%;margin:0;padding:0;background:none!important;box-shadow:none!important;border:0!important;position:relative;z-index:auto}
+.store-promo-banner.in-header .store-promo-banner__inner{min-height:44px}
+/* page content is pushed down by the measured stack height; sticky mobile category rail follows */
+body{padding-top:var(--promo-h,0px)}
+.mobile-category-shell{top:calc(var(--site-header-h) + var(--promo-h,0px))!important}
+html{scroll-padding-top:calc(var(--site-header-h) + var(--promo-h,0px) + 8px)}
+/* greeting strip: own space, never overlays anything */
+.seasonal-greeting.occ-greet-strip{position:static;transform:none;left:auto;top:auto;z-index:auto;opacity:0;max-height:0;margin:0;padding:0 14px;overflow:hidden;border-radius:12px;font-size:12px;line-height:1.6;text-align:center;max-width:none;width:100%;pointer-events:none;transition:max-height .35s ease,opacity .35s ease,margin .35s ease,padding .35s ease}
+.seasonal-greeting.occ-greet-strip.show{opacity:1;max-height:44px;padding:5px 14px;margin:6px 0 2px;transform:none}
+.seasonal-greeting.occ-greet-strip:not(.occ-greet){background:rgb(var(--color-primary)/.92);color:rgb(var(--color-on-primary));backdrop-filter:none}
+/* falling pieces sit BEHIND page content (and never take clicks) */
+.occ-fx-layer,.seasonal-effect-layer{z-index:-1!important;pointer-events:none!important}
+@media (max-width:640px){.occ-top-stack{padding:0 8px}}
+
+/* v2.9.8: banner keeps the store brand look (colors, edges, typography); occasions only add shapes */
+.occ-top-stack{padding-bottom:8px}
+.store-promo-banner.occ-themed .store-promo-banner__copy,.store-promo-banner.occ-themed .store-promo-banner__cta,.store-promo-banner.occ-themed .store-promo-banner__close{z-index:2}
+.occ-banner-decor{opacity:.95}
+.store-promo-banner,.store-promo-banner.in-header{background:none!important}
+.occ-top-stack{filter:none;box-shadow:none}
+.seasonal-greeting.occ-greet{box-shadow:none;background:rgb(var(--color-primary)/.14)!important;color:rgb(var(--color-on-surface))!important;border:1px solid rgb(var(--color-primary)/.28)}
