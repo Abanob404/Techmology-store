@@ -327,22 +327,106 @@ function slugifyProductTitle(title = '') {
     if (slug.length > 60) slug = slug.slice(0, 60).replace(/-[^-]*$/, '') || slug.slice(0, 60);
     return slug.replace(/^-+|-+$/g, '') || 'product';
 }
+// v2.9.13: المنتج له رابط واحد واضح: /products/<اسم المنتج> — هو نفسه اللي يظهر في
+// شريط العنوان وهو نفسه اللي بيتشارك (نسخ الرابط + QR + واتساب).
+function productPathFor(product) {
+    const slug = slugifyProductTitle(product.title);
+    const sameSlugCount = globalProducts.reduce((count, item) => count + (slugifyProductTitle(item.title) === slug ? 1 : 0), 0);
+    if (sameSlugCount <= 1) return `/products/${slug}`;
+
+    // لو فيه منتجين بنفس الاسم نضيف مرجع صغير فقط لضمان فتح المنتج الصحيح.
+    const readableRef = String(product.sku || '').trim().replace(/[^\p{L}\p{N}._-]+/gu, '-');
+    const ref = readableRef || encodeProductShareCode(String(product._id || ''));
+    return `/products/${slug}/${encodeURIComponent(ref)}`;
+}
 function getProductShareUrl(productOrId) {
     const product = (productOrId && typeof productOrId === 'object')
         ? productOrId
         : globalProducts.find(item => String(item._id) === String(productOrId));
     const productId = product ? String(product._id || '') : String(productOrId || '');
+    // رابط قديم /p/ يفضل شغال لما المنتج نفسه غير محمّل بعد.
     if (!product) return `${window.location.origin}/p/${encodeProductShareCode(productId)}`;
-
-    const slug = slugifyProductTitle(product.title);
-    const sameSlugCount = globalProducts.reduce((count, item) => count + (slugifyProductTitle(item.title) === slug ? 1 : 0), 0);
-    if (sameSlugCount <= 1) return `${window.location.origin}/p/${slug}`;
-
-    // لو فيه منتجين بنفس الاسم نضيف مرجع صغير فقط لضمان فتح المنتج الصحيح.
-    const readableRef = String(product.sku || '').trim().replace(/[^\p{L}\p{N}._-]+/gu, '-');
-    const ref = readableRef || encodeProductShareCode(productId);
-    return `${window.location.origin}/p/${slug}/${encodeURIComponent(ref)}`;
+    return window.location.origin + productPathFor(product);
 }
+/* ---------- روابط المنتج داخل صفحة المنتجات: /products/<اسم المنتج> ---------- */
+// صفحة المنتجات عندها كمان روابط أقسام /products/<قسم> (v2.9.10). أي slug معروف كقسم
+// يفضل قسم، وغير كده بيتعامل كاسم منتج.
+const CATALOG_PRODUCT_PATH_RE = /^\/products\/([^/]+)(?:\/([^/]+))?\/?$/i;
+let productUrlPushed = false;   // هل إحنا اللي ضفنا خطوة المنتج في الهيستوري؟
+let productUrlLocked = false;   // بيتفعّل وقت فتح منتج جاي من زرار الرجوع/التقدم
+function safeDecodePath(value) {
+    try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); }
+}
+function readCatalogProductPath(pathname = window.location.pathname) {
+    const match = String(pathname || '').match(CATALOG_PRODUCT_PATH_RE);
+    if (!match) return null;
+    const slug = safeDecodePath(match[1]).trim().toLowerCase();
+    if (!slug) return null;
+    if (resolveSectionPathCategory(slug)) return null;   // /products/laptops يفضل قسم
+    return { slug, ref: match[2] ? safeDecodePath(match[2]).trim() : '' };
+}
+function productByDeepLink(slug, ref = '') {
+    if (!slug) return null;
+    const matches = globalProducts.filter(p => slugifyProductTitle(p.title) === slug);
+    if (!matches.length) return null;
+    if (!ref) return matches[0];
+    return matches.find(p => String(p.sku || '').trim() === ref)
+        || matches.find(p => String(p._id) === ref || encodeProductShareCode(String(p._id)) === ref)
+        || matches[0];
+}
+function isProductModalOpen() {
+    const modal = document.getElementById('productModal');
+    return !!(modal && !modal.classList.contains('hidden'));
+}
+// عنوان التبويب الافتراضي لصفحة المنتجات (نفس عنوان القالب) — بنرجّعله بعد إغلاق المنتج.
+const DEFAULT_CATALOG_TITLE = 'TECHNOLOGY | المنتجات';
+let catalogDocTitleSaved = '';
+function syncProductDeepLink(product, switchingProduct) {
+    const id = String(product._id || '');
+    const productTitle = String(product.title || '');
+    window.__techActiveProduct = { id, title: productTitle, url: window.location.origin + productPathFor(product) };
+    if (window.__DIRECT_PRODUCT_MODE__) return;            // صفحات /p/ عندها رابطها الخاص
+    if (!document.getElementById('productsGrid')) return;  // شريط العنوان بيتغير في صفحة المنتجات فقط
+    // عنوان التبويب يتبع المنتج زي الرابط، والعنوان القديم بيتحفظ للرجوع له.
+    if (!switchingProduct) catalogDocTitleSaved = document.title === `${productTitle} | TECHNOLOGY` ? DEFAULT_CATALOG_TITLE : document.title;
+    if (productTitle) document.title = `${productTitle} | TECHNOLOGY`;
+    if (!window.history || !history.pushState) return;
+    const target = productPathFor(product);
+    const here = safeDecodePath(window.location.pathname).replace(/\/+$/, '').toLowerCase();
+    if (here === target.toLowerCase() || productUrlLocked) {
+        try { history.replaceState({ techProductId: id }, '', target); } catch (_) {}
+        return;
+    }
+    try {
+        if (switchingProduct) history.replaceState({ techProductId: id }, '', target);
+        else { history.pushState({ techProductId: id }, '', target); productUrlPushed = true; }
+    } catch (_) {}
+}
+function restoreCatalogUrlAfterClose() {
+    if (window.__DIRECT_PRODUCT_MODE__) return;
+    if (!document.getElementById('productsGrid')) return;
+    if (!readCatalogProductPath()) { productUrlPushed = false; return; }
+    if (productUrlPushed) {
+        productUrlPushed = false;
+        try { history.back(); return; } catch (_) {}
+    }
+    try { history.replaceState(null, '', '/products' + (window.location.search || '')); } catch (_) {}
+}
+window.addEventListener('popstate', function () {
+    if (window.__DIRECT_PRODUCT_MODE__) return;
+    if (!document.getElementById('productsGrid')) return;
+    const link = readCatalogProductPath();
+    if (link) {
+        const product = productByDeepLink(link.slug, link.ref);
+        if (product && String(product._id) !== String(window.__techActiveProduct?.id || '')) {
+            productUrlPushed = true;
+            productUrlLocked = true;
+            try { openProductModal(product._id); } finally { productUrlLocked = false; }
+        }
+        return;
+    }
+    if (isProductModalOpen()) { productUrlPushed = false; hideProductModalUi(); }
+});
 function applyDynamicSocialLinks(settings = {}) {
     window.storeSettings = { ...(window.storeSettings || {}), ...settings };
     const cfg = socialSettings();
@@ -639,7 +723,13 @@ async function fetchProducts() {
         const sharePathMatch = window.location.pathname.match(/^\/p\/(.+?)\/?$/i);
         const sharePathParts = sharePathMatch ? sharePathMatch[1].split('/').filter(Boolean) : [];
         const legacyShortCode = sharePathParts.length === 1 ? decodeProductShareCode(sharePathParts[0]) : '';
-        const initialId = urlParams.get('id') || String(window.__SHARED_PRODUCT_ID__ || '') || legacyShortCode;
+        // v2.9.13: /products/<اسم المنتج> يفتح المنتج مباشرة فوق الكتالوج (والقسم /products/<قسم> يفضل زي ما هو).
+        const catalogProductLink = readCatalogProductPath();
+        const deepLinkedProduct = catalogProductLink ? productByDeepLink(catalogProductLink.slug, catalogProductLink.ref) : null;
+        const sharedProductId = String(window.__SHARED_PRODUCT_ID__ || '');
+        const initialId = urlParams.get('id')
+            || (catalogProductLink ? String(deepLinkedProduct?._id || sharedProductId || '') : sharedProductId)
+            || legacyShortCode;
         let initialCategory = incomingCatalogLink ? resolveCatalogLink(incomingCatalogLink, catalogCategoryRecords) : normalizeCatalogCategory(urlParams.get('category'));
         if (!initialCategory && sectionPathSlug) initialCategory = resolveSectionPathCategory(sectionPathSlug);
 
@@ -1274,6 +1364,8 @@ window.openProductModal = function(id) {
     if (window.modalImageInterval) clearInterval(window.modalImageInterval);
     const p = globalProducts.find(prod => prod._id === id);
     if (!p) return;
+    // لو فيه منتج مفتوح بالفعل فإحنا بنبدل المنتج، والرابط بيتستبدل مش بيتكدّس في الهيستوري.
+    const switchingProduct = isProductModalOpen();
     // Analytics: track product view
     trackEvent('views', p._id, p.title);
     rememberRecentlyViewed(p._id);
@@ -1494,7 +1586,7 @@ window.openProductModal = function(id) {
             relatedContainer.innerHTML = shuffled.map(prod => {
                 const img = (prod.image && !isPlaceholderImage(prod.image)) ? getSafeImageUrl(prod.image, getFallbackImage(prod)) : getFallbackImage(prod);
                 return `
-                    <div class="product-detail-related-card bg-surface-variant/30 p-2 rounded-xl flex flex-col items-center gap-2 cursor-pointer hover:bg-surface-variant/70 transition-colors border border-outline-variant/30" onclick="window.__DIRECT_PRODUCT_MODE__ ? (window.location.href=getProductShareUrl('${prod._id}')) : (closeProductModal(), setTimeout(() => openProductModal('${prod._id}'), 300))">
+                    <div class="product-detail-related-card bg-surface-variant/30 p-2 rounded-xl flex flex-col items-center gap-2 cursor-pointer hover:bg-surface-variant/70 transition-colors border border-outline-variant/30" onclick="window.openProductFromRelated('${prod._id}')">
                         <img src="${img}" onerror="handleProductImageError(this)" class="w-16 h-16 object-contain rounded-lg">
                         <span class="text-[10px] text-center text-on-surface line-clamp-2">${prod.title}</span>
                         <span class="text-primary font-bold text-xs">${prod.price} ج.م</span>
@@ -1520,23 +1612,43 @@ window.openProductModal = function(id) {
     content.classList.remove('scale-95');
     document.body.style.overflow = 'hidden'; // Prevent background scrolling
     document.body.classList.add('ui-overlay-open');
+    // v2.9.13: الرابط في شريط العنوان يبقى /products/<اسم المنتج>
+    syncProductDeepLink(p, switchingProduct);
 };
 
-window.closeProductModal = function() {
-    if (window.__DIRECT_PRODUCT_MODE__ && document.body.classList.contains('direct-product-route')) { window.location.href = '/products'; return; }
+// قفل النافذة من غير أي تعامل مع الهيستوري (بيستخدمه زرار الرجوع/التقدم).
+function hideProductModalUi() {
     if (window.modalImageInterval) clearInterval(window.modalImageInterval);
+    window.__techActiveProduct = null;
+    if (!window.__DIRECT_PRODUCT_MODE__ && document.getElementById('productsGrid') && catalogDocTitleSaved) {
+        document.title = catalogDocTitleSaved;
+        catalogDocTitleSaved = '';
+    }
     const modal = document.getElementById('productModal');
     const content = document.getElementById('productModalContent');
-    
+
     modal.classList.add('opacity-0');
     content.classList.add('scale-95');
     document.body.style.overflow = '';
-    
+
     setTimeout(() => {
         modal.classList.add('hidden');
         document.body.classList.remove('ui-overlay-open');
         if(window.__techCartLastFocus?.isConnected)window.__techCartLastFocus.focus({preventScroll:true});
     }, 300);
+}
+
+window.closeProductModal = function() {
+    if (window.__DIRECT_PRODUCT_MODE__ && document.body.classList.contains('direct-product-route')) { window.location.href = '/products'; return; }
+    hideProductModalUi();
+    // إغلاق المنتج يرجّع الرابط لصفحة المنتجات (أو لآخر صفحة قسم كان عليها).
+    restoreCatalogUrlAfterClose();
+};
+
+// فتح منتج من كارت «منتجات مشابهة» والنافذة مفتوحة: يبدّل المنتج ويستبدل الرابط.
+window.openProductFromRelated = function (id) {
+    if (window.__DIRECT_PRODUCT_MODE__) { window.location.href = getProductShareUrl(id); return; }
+    openProductModal(id);
 };
 
 function productMiniCard(product, extraClass='') {

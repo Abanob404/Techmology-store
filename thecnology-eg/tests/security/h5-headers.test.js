@@ -14,7 +14,7 @@ test('H5: vercel.json attaches the security headers to every path (route + heade
   assert.equal(first.headers['X-Frame-Options'], 'DENY');
   const entry = vercel.headers.find(h => h.source === '/(.*)');
   for (const h of REQUIRED) assert.ok(entry.headers.some(x => x.key === h), `headers[] ${h}`);
-  assert.equal(vercel.headers.filter(h => h.headers.some(x => x.key === 'Cache-Control')).length, 11);   // v2.8: was already 10 before this release (maintenance entry added after the test was written), +1 for /programs
+  assert.equal(vercel.headers.filter(h => h.headers.some(x => x.key === 'Cache-Control')).length, 12);   // v2.9.13: was 12 in v2.9.12 too (maintenance + /services entries were added after this assertion was written)
   const noindex = vercel.routes.find(r => r.headers && r.headers['X-Robots-Tag']);
   assert.ok(noindex && new RegExp('^' + noindex.src + '$').test('/admin'));
   assert.match(first.headers['Content-Security-Policy'], /frame-ancestors 'none'/);

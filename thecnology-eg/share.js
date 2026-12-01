@@ -250,10 +250,13 @@
     if (!btn) return;
     e.preventDefault();
     e.stopPropagation();
+    // v2.9.13: لو منتج مفتوح في صفحة المنتجات، زرار المشاركة في الهيدر يشارك المنتج
+    // بنفس رابطه /products/<اسم المنتج> بدل رابط الكتالوج العام.
+    var active = window.__techActiveProduct;
     open({
-      url: btn.getAttribute('data-share-url') || window.location.href,
-      title: btn.getAttribute('data-share-title') || document.title,
-      subtitle: btn.getAttribute('data-share-subtitle') || 'رابط قصير جاهز للمشاركة'
+      url: (active && active.url) ? active.url : (btn.getAttribute('data-share-url') || window.location.href),
+      title: (active && active.title) ? active.title : (btn.getAttribute('data-share-title') || document.title),
+      subtitle: (active && active.title) ? 'مشاركة المنتج' : (btn.getAttribute('data-share-subtitle') || 'رابط قصير جاهز للمشاركة')
     });
   }, true);
 

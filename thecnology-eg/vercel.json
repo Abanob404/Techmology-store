@@ -55,7 +55,7 @@
         "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
         "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
         "Content-Security-Policy": "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
-        "Content-Security-Policy-Report-Only": "default-src 'self'; script-src 'self' 'sha256-ScVb72Sg6EBPa4qyujF5+vD3s3Kw2hs3DRh6W7LqCNI=' 'sha256-IDhfce09i+vddJDk0Q/NErmwCXCtfVZRXp+MxXmOomY=' 'sha256-mJDbouy0BJebtYjlPdgRZW96/MzcYeqJZmDPN0vbl/s=' 'sha256-lgV9J511rqD+HD9bHlobPAkjj+hq8+dbs0J6GParStA=' 'sha256-IUyHcdbhLk89sArj3+qYxOZapdSmd+j9Z3ThKGWRz5I=' 'sha256-wFOYgYzc5ohopEUJtwYhG71Vzgk+q4/dWvzdNhqU7cg=' 'sha256-IVQAX9mtdZ0y3yGbZZKCLhKNzoGxScNmmyfxGBD7Mfc=' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-src https://www.youtube-nocookie.com; report-uri /api/csp-report"
+        "Content-Security-Policy-Report-Only": "default-src 'self'; script-src 'self' 'sha256-ScVb72Sg6EBPa4qyujF5+vD3s3Kw2hs3DRh6W7LqCNI=' 'sha256-IDhfce09i+vddJDk0Q/NErmwCXCtfVZRXp+MxXmOomY=' 'sha256-mJDbouy0BJebtYjlPdgRZW96/MzcYeqJZmDPN0vbl/s=' 'sha256-lgV9J511rqD+HD9bHlobPAkjj+hq8+dbs0J6GParStA=' 'sha256-IUyHcdbhLk89sArj3+qYxOZapdSmd+j9Z3ThKGWRz5I=' 'sha256-wFOYgYzc5ohopEUJtwYhG71Vzgk+q4/dWvzdNhqU7cg=' 'sha256-IVQAX9mtdZ0y3yGbZZKCLhKNzoGxScNmmyfxGBD7Mfc=' 'sha256-kM9rOY1uwb8CxSMfmKXLViD6eagV9lXiZ9JjVdGeSZk=' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-src https://www.youtube-nocookie.com; report-uri /api/csp-report"
       },
       "continue": true
     },
@@ -151,7 +151,7 @@
       "dest": "server/index.js"
     },
     {
-      "src": "/products/([^/]+)/?",
+      "src": "/products/(.*)",
       "dest": "server/index.js"
     },
     {
@@ -307,7 +307,7 @@
         },
         {
           "key": "Content-Security-Policy-Report-Only",
-          "value": "default-src 'self'; script-src 'self' 'sha256-ScVb72Sg6EBPa4qyujF5+vD3s3Kw2hs3DRh6W7LqCNI=' 'sha256-IDhfce09i+vddJDk0Q/NErmwCXCtfVZRXp+MxXmOomY=' 'sha256-mJDbouy0BJebtYjlPdgRZW96/MzcYeqJZmDPN0vbl/s=' 'sha256-lgV9J511rqD+HD9bHlobPAkjj+hq8+dbs0J6GParStA=' 'sha256-IUyHcdbhLk89sArj3+qYxOZapdSmd+j9Z3ThKGWRz5I=' 'sha256-wFOYgYzc5ohopEUJtwYhG71Vzgk+q4/dWvzdNhqU7cg=' 'sha256-IVQAX9mtdZ0y3yGbZZKCLhKNzoGxScNmmyfxGBD7Mfc=' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-src https://www.youtube-nocookie.com; report-uri /api/csp-report"
+          "value": "default-src 'self'; script-src 'self' 'sha256-ScVb72Sg6EBPa4qyujF5+vD3s3Kw2hs3DRh6W7LqCNI=' 'sha256-IDhfce09i+vddJDk0Q/NErmwCXCtfVZRXp+MxXmOomY=' 'sha256-mJDbouy0BJebtYjlPdgRZW96/MzcYeqJZmDPN0vbl/s=' 'sha256-lgV9J511rqD+HD9bHlobPAkjj+hq8+dbs0J6GParStA=' 'sha256-IUyHcdbhLk89sArj3+qYxOZapdSmd+j9Z3ThKGWRz5I=' 'sha256-wFOYgYzc5ohopEUJtwYhG71Vzgk+q4/dWvzdNhqU7cg=' 'sha256-IVQAX9mtdZ0y3yGbZZKCLhKNzoGxScNmmyfxGBD7Mfc=' 'sha256-kM9rOY1uwb8CxSMfmKXLViD6eagV9lXiZ9JjVdGeSZk=' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-src https://www.youtube-nocookie.com; report-uri /api/csp-report"
         }
       ]
     },

@@ -1506,6 +1506,31 @@ function productSlugMatches(title, slug) {
   const s = String(slug || '').toLowerCase();
   return slugifyProductTitle(title) === s || legacySlugifyProductTitle(title) === String(slug || '').toLowerCase();
 }
+// v2.9.13: /products/<product-name> needs to know which product a name belongs to.
+// One small cached index (id + title + sku) does that in memory, so a catalog URL never
+// scans the collection on every request (that scan used to happen for /p/ links only).
+let productSlugIndexCache = { at: 0, rows: null };
+let productSlugIndexPending = null;
+const PRODUCT_SLUG_INDEX_TTL_MS = 5 * 60 * 1000;
+async function getProductSlugIndex() {
+  const fresh = productSlugIndexCache.rows && (Date.now() - productSlugIndexCache.at) < PRODUCT_SLUG_INDEX_TTL_MS;
+  if (fresh) return productSlugIndexCache.rows;
+  if (productSlugIndexPending) return productSlugIndexPending;
+  productSlugIndexPending = (async () => {
+    try {
+      const rows = await Product.find({ isHidden: { $ne: true } })
+        .select('_id title sku')
+        .limit(5000)
+        .lean();
+      productSlugIndexCache = { at: Date.now(), rows };
+      return rows;
+    } finally {
+      productSlugIndexPending = null;
+    }
+  })();
+  return productSlugIndexPending;
+}
+// Shared by /p/<slug> (old links) and /products/<slug> (v2.9.13).
 async function resolveSharedProduct(slugOrLegacyCode = '', ref = '') {
   await ensureDBConnection();
   const slug = decodeURIComponent(String(slugOrLegacyCode || '')).trim();
@@ -1516,7 +1541,8 @@ async function resolveSharedProduct(slugOrLegacyCode = '', ref = '') {
   if (!reference) {
     const legacyId = decodeProductShareCode(slug);
     if (legacyId && mongoose.isValidObjectId(legacyId)) {
-      return Product.findOne({ _id: legacyId, ...visible }).lean();
+      const byLegacyCode = await Product.findOne({ _id: legacyId, ...visible }).lean();
+      if (byLegacyCode) return byLegacyCode;
     }
   }
 
@@ -1531,15 +1557,17 @@ async function resolveSharedProduct(slugOrLegacyCode = '', ref = '') {
     }
   }
 
-  // Human-readable link such as /p/flash-kingston-128.
+  // Human-readable link such as /products/flash-kingston-128.
   // We resolve it without changing any stored product data.
-  const candidates = await Product.find(visible)
-    .select('title category price image sku publicBrand warranty description oldPrice additionalImages stockQuantity discountExpiresAt createdAt isFeatured merchPriority merchTier customBadge tags seoTitle seoDescription')
-    .limit(3000)
-    .lean();
-  return candidates.find(product => productSlugMatches(product.title, slug)) || null;
+  const rows = await getProductSlugIndex();
+  const hit = rows.find(row => productSlugMatches(row.title, slug));
+  if (!hit) return null;
+  return Product.findOne({ _id: hit._id, ...visible }).lean();
 }
-async function renderProductsPage(req, res, productIdOverride = '', productOverride = null) {
+async function renderProductsPage(req, res, productIdOverride = '', productOverride = null, options = {}) {
+  // direct: /p/... renders as a standalone product page. /products/<slug> (v2.9.13) opens
+  // the same product modal over the catalog instead, so the catalog stays behind it.
+  const directMode = options.direct !== false;
   try {
     const htmlPath = path.join(__dirname, '../products_page.html');
     let html = fs.readFileSync(htmlPath, 'utf-8');
@@ -1562,7 +1590,7 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
           let image = product.image || 'logo.webp';
           if (image.startsWith('/')) image = `https://${req.get('host')}${image}`;
           else if (!image.startsWith('http')) image = `https://${req.get('host')}/${image}`;
-          const canonicalUrl = `https://${req.get('host')}${req.path}`;
+          const canonicalUrl = `https://${req.get('host')}${options.canonicalPath || req.path}`;
           html = html.replace(/<title>.*?<\/title>/, () => `<title>${safeTitle}</title>`);
           html = html.replace(/<meta name="description" content=".*?">/, () => `<meta name="description" content="${safeDescription}">`);
           html = html.replace(/<meta property="og:title" content=".*?">/, () => `<meta property="og:title" content="${safeTitle}">`);
@@ -1570,6 +1598,9 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
           html = html.replace(/<meta property="og:image" content=".*?">/, () => `<meta property="og:image" content="${escapeHtmlAttr(image)}">`);
           if (/<meta property="og:url"/.test(html)) html = html.replace(/<meta property="og:url" content=".*?">/, () => `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`);
           else html = html.replace('</head>', () => `    <meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">\n</head>`);
+          // v2.9.13: one canonical only. The page template ships /products; a product page must
+          // replace it instead of adding a second canonical tag.
+          html = html.replace(/<link rel="canonical" href=".*?">/, () => `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">`);
           const schemaProduct = {
             '@context': 'https://schema.org', '@type': 'Product', name: product.title,
             image: [image, ...(product.additionalImages || []).map(i => i.url).filter(Boolean)].slice(0, 5),
@@ -1578,13 +1609,13 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
             offers: { '@type': 'Offer', url: canonicalUrl, priceCurrency: 'EGP', price: Number(product.price) || 0,
               availability: Number(product.stockQuantity) > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock' }
           };
-          const extraHead = `    <link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">\n` +
-            `    <meta name="twitter:card" content="summary_large_image">\n` +
+          const extraHead = `    <meta name="twitter:card" content="summary_large_image">\n` +
             `    <meta name="twitter:title" content="${safeTitle}">\n` +
             `    <meta name="twitter:description" content="${safeDescription}">\n` +
             `    <meta name="twitter:image" content="${escapeHtmlAttr(image)}">\n` +
             `    <script type="application/ld+json">${jsonForHtml(schemaProduct)}</script>\n` +
-            `    <script>window.__SHARED_PRODUCT_ID__=${jsonForHtml(String(product._id))};window.__DIRECT_PRODUCT_MODE__=true;</script>\n`;
+            `    <script>window.__SHARED_PRODUCT_ID__=${jsonForHtml(String(product._id))};` +
+            (directMode ? 'window.__DIRECT_PRODUCT_MODE__=true;' : '') + `</script>\n`;
           html = html.replace('</head>', () => extraHead + '</head>');
         }
       } catch (e) { console.error('SSR OG Tags DB Error:', e.message); }
@@ -1608,7 +1639,9 @@ async function renderProductsPage(req, res, productIdOverride = '', productOverr
   }
 }
 app.get('/robots.txt', (req,res)=>{res.type('text/plain').send('User-agent: *\nAllow: /\nSitemap: https://technology-store-eg.vercel.app/sitemap.xml\n');});
-app.get('/sitemap.xml', async(req,res)=>{try{const products=await Product.find({isHidden:{$ne:true}}).select('title sku updatedAt createdAt').sort({createdAt:-1}).limit(10000).lean();const base='https://technology-store-eg.vercel.app';const urls=[`${base}/`,`${base}/products`,`${base}/services`,`${base}/maintenance`,`${base}/programs`,`${base}/privacy`,`${base}/shipping-policy`,`${base}/returns-policy`,`${base}/warranty`,`${base}/terms`].concat(products.map(x=>`${base}/p/${encodeURIComponent(slugifyProductTitle(x.title))}/${encodeURIComponent(x.sku||String(x._id))}`));const xml='<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+urls.map(u=>`<url><loc>${u.replace(/&/g,'&amp;')}</loc></url>`).join('')+'</urlset>';res.type('application/xml').send(xml);}catch(err){res.status(500).type('text/plain').send('sitemap unavailable');}});
+app.get('/sitemap.xml', async(req,res)=>{try{const products=await Product.find({isHidden:{$ne:true}}).select('title sku updatedAt createdAt').sort({createdAt:-1}).limit(10000).lean();const base='https://technology-store-eg.vercel.app';const sectionUrls=Object.keys(SECTION_META).map(slug=>`${base}/products/${slug}`);
+const productUrls=[...new Set(products.map(x=>`${base}/products/${encodeURIComponent(slugifyProductTitle(x.title))}`))];
+const urls=[`${base}/`,`${base}/products`,`${base}/services`,`${base}/maintenance`,`${base}/programs`,`${base}/privacy`,`${base}/shipping-policy`,`${base}/returns-policy`,`${base}/warranty`,`${base}/terms`].concat(sectionUrls,productUrls);const xml='<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+urls.map(u=>`<url><loc>${u.replace(/&/g,'&amp;')}</loc></url>`).join('')+'</urlset>';res.type('application/xml').send(xml);}catch(err){res.status(500).type('text/plain').send('sitemap unavailable');}});
 function renderPolicyPage(res,title,body){const logo='/logo.webp';res.type('html').send(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | Technology Store</title><style>body{margin:0;font-family:Cairo,Arial;background:#0f1519;color:#e8f1f7;line-height:1.9}.wrap{max-width:900px;margin:auto;padding:28px 18px 70px}.head{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #24333d;padding-bottom:18px}.head img{height:52px}.head a{color:#77c9ff;text-decoration:none}.card{margin-top:28px;background:#141d23;border:1px solid #263640;border-radius:18px;padding:26px}.card h1{font-size:28px;margin:0 0 14px;color:#77c9ff}.card h2{font-size:18px;margin-top:24px}.card p,.card li{color:#c8d4db}.back{display:inline-block;margin-top:20px;color:#77c9ff}</style></head><body><div class="wrap"><div class="head"><img src="${logo}" alt="Technology Store"><a href="/">العودة للمتجر</a></div><article class="card"><h1>${title}</h1>${body}</article></div></body></html>`);}
 app.get('/privacy',(req,res)=>renderPolicyPage(res,'سياسة الخصوصية','<p>نستخدم البيانات اللازمة لتشغيل المتجر وتنفيذ الطلبات وتحسين الأداء وقياس مصادر الزيارات. لا نبيع بيانات العملاء للمعلنين.</p><h2>البيانات المستخدمة</h2><p>بيانات الطلب، مصدر الزيارة، نوع الجهاز، ومعرّف زيارة تقني لأغراض التحليل والحماية.</p><h2>التواصل</h2><p>يتم استخدام بيانات الاتصال فقط لتنفيذ الطلبات وخدمة ما بعد البيع والتواصل الذي يطلبه العميل.</p>'));
 app.get('/shipping-policy',(req,res)=>renderPolicyPage(res,'سياسة الشحن والتوصيل','<p>تظهر تكلفة الشحن والمدة المتوقعة أثناء إتمام الطلب حسب المنطقة المختارة. قد تتغير المدة في المواسم أو الظروف الاستثنائية.</p><h2>الاستلام من المعرض</h2><p>يمكن اختيار الاستلام من المعرض عند توفره بدون رسوم شحن.</p>'));
@@ -1658,10 +1691,7 @@ const SECTION_META = {
   networking: { title: 'شبكات', desc: 'راوترات وسويتشات وتجهيزات شبكات من TECHNOLOGY.' },
   surveillance: { title: 'أنظمة المراقبة', desc: 'كاميرات مراقبة وتجهيزات أمنية متكاملة من TECHNOLOGY.' }
 };
-app.get('/products/:section', (req, res) => {
-  const slug = String(req.params.section || '').toLowerCase();
-  const meta = SECTION_META[slug];
-  if (!meta) return renderProductsPage(req, res);
+function renderSectionPage(req, res, slug, meta) {
   try {
     const htmlPath = path.join(__dirname, '../products_page.html');
     let html = fs.readFileSync(htmlPath, 'utf-8');
@@ -1677,12 +1707,36 @@ app.get('/products/:section', (req, res) => {
     console.error('Section route error:', err);
     renderProductsPage(req, res);
   }
+}
+// v2.9.13: /products/<product-name> opens that product in the catalog and renders its own
+// title/description/OG tags, so a shared link shows the product name.
+// /products/<section> keeps the v2.9.10 category page. A known section name always wins
+// unless the link carries a product ref (/products/<slug>/<sku>).
+app.get('/products/:section/:ref?', async (req, res) => {
+  const slug = String(req.params.section || '').toLowerCase();
+  const ref = String(req.params.ref || '');
+  const meta = SECTION_META[slug];
+  if (meta && !ref) return renderSectionPage(req, res, slug, meta);
+  try {
+    const product = await resolveSharedProduct(slug, ref);
+    if (product) {
+      const canonicalPath = `/products/${encodeURIComponent(slug)}` + (ref ? `/${encodeURIComponent(ref)}` : '');
+      return renderProductsPage(req, res, String(product._id), product, { direct: false, canonicalPath });
+    }
+  } catch (err) {
+    console.error('Product path route error:', err.message);
+  }
+  if (meta) return renderSectionPage(req, res, slug, meta);
+  return renderProductsPage(req, res);
 });
 app.get('/p/:slug/:ref?', async (req, res) => {
   try {
     const product = await resolveSharedProduct(req.params.slug, req.params.ref || '');
     if (!product) return renderProductsPage(req, res);
-    return renderProductsPage(req, res, String(product._id), product);
+    // Old /p/ links keep working, but the canonical URL is the catalog product link.
+    const canonicalPath = `/products/${encodeURIComponent(String(req.params.slug || ''))}`
+      + (req.params.ref ? `/${encodeURIComponent(String(req.params.ref))}` : '');
+    return renderProductsPage(req, res, String(product._id), product, { direct: true, canonicalPath });
   } catch (err) {
     console.error('Shared product route error:', err);
     return renderProductsPage(req, res);
