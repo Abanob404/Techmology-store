@@ -1157,8 +1157,8 @@ function renderProducts(categoryFilter = "all", searchTerm = "", append = false)
         let discountTimerHtml = '';
         if (hasDiscount && p.discountExpiresAt && new Date(p.discountExpiresAt).getTime() > Date.now() && new Date(p.discountExpiresAt).getTime() - Date.now() < 72*3600000) {
             discountTimerHtml = `
-                <div class="absolute bottom-2 left-1/2 -translate-x-1/2 w-[90%] bg-red-500/10 backdrop-blur border border-red-500/30 rounded-md py-1 px-2 flex justify-center shadow-[0_0_10px_rgba(239,68,68,0.2)] countdown-container" data-expires="${p.discountExpiresAt}">
-                    <div class="flex gap-1 text-[11px] font-mono-data font-bold text-red-400 tracking-widest countdown-timer" dir="ltr">جاري الحساب...</div>
+                <div class="catalog-card-countdown countdown-container" data-expires="${p.discountExpiresAt}">
+                    <div class="countdown-timer" dir="ltr">جاري الحساب...</div>
                 </div>
             `;
         }
@@ -1178,15 +1178,12 @@ function renderProducts(categoryFilter = "all", searchTerm = "", append = false)
             <article class="catalog-product-card glass-panel rounded-xl overflow-hidden flex flex-col card-hover-effect transition-all duration-300 group ${isOutOfStock ? 'opacity-70' : ''}">
                 <div class="catalog-product-media relative aspect-square w-full bg-gradient-to-b from-surface-container-highest to-surface flex items-center justify-center overflow-hidden cursor-pointer" onclick="openProductModal('${p._id}')">
                     <img alt="${escapeStoreHtml(p.title)}" loading="${loadingAttr}" ${priorityAttr} ${decodeAttr} width="400" height="400" class="catalog-product-image max-w-full max-h-full w-auto h-auto object-contain p-2 rounded-2xl group-hover:scale-105 transition-transform duration-500" src="${optimizedImage}" onload="this.closest('.catalog-product-media')?.classList.add('img-ready')" onerror="handleProductImageError(this)" ${hasValidImage ? 'srcset="' + smallImage + ' 200w, ' + optimizedImage + ' 400w" sizes="(max-width: 768px) 200px, 400px"' : ''}>
-                    ${availabilityBadge}
-                    <div class="catalog-card-quick-tools">
-                        ${featureEnabled('enableWishlist') ? `<button type="button" class="catalog-quick-icon" data-wishlist-id="${p._id}" onclick="toggleWishlist('${p._id}', event)" aria-label="إضافة للمفضلة" aria-pressed="${isWishlisted(p._id)}"><span class="material-symbols-outlined">${isWishlisted(p._id)?'favorite':'favorite_border'}</span></button>` : ''}
-                        ${featureEnabled('enableCompare') ? `<button type="button" class="catalog-quick-icon" data-compare-id="${p._id}" onclick="toggleCompare('${p._id}', event)" aria-label="مقارنة المنتج" aria-pressed="${isCompared(p._id)}"><span class="material-symbols-outlined">compare_arrows</span></button>` : ''}
-                    </div>
-                    <div class="catalog-growth-badges">${growthBadgesHtml}${hasDiscount ? `<span class="catalog-growth-badge catalog-growth-badge--sale">خصم ${discountPercentage}%</span>` : ''}</div>
-                    ${discountTimerHtml}
                 </div>
                 <div class="catalog-product-body p-3 md:p-5 flex flex-col flex-1">
+                    <div class="catalog-card-flagrow">
+                        <div class="catalog-growth-badges">${hasDiscount ? `<span class="catalog-growth-badge catalog-growth-badge--sale">خصم ${discountPercentage}%</span>` : ''}${growthBadgesHtml}</div>
+                        ${availabilityBadge}
+                    </div>
                     <div class="catalog-card-meta">
                         <span class="catalog-card-category">${escapeStoreHtml(p.category)}</span>
                         ${p.publicBrand ? `<span class="catalog-card-brand">${escapeStoreHtml(p.publicBrand)}</span>` : ''}
@@ -1196,13 +1193,23 @@ function renderProducts(categoryFilter = "all", searchTerm = "", append = false)
                     <ul class="hidden md:flex text-xs text-on-surface-variant mb-4 flex-col gap-1.5 flex-1">${specsHtml}</ul>
                     
                     <div class="catalog-product-footer mt-auto pt-3 md:pt-4 flex flex-col gap-2 border-t border-outline-variant/30">
-                        <div class="flex items-center justify-between gap-2">
+                        <div class="catalog-card-pricerow">
+                            <div class="catalog-card-pricegroup">
                             ${priceHtml}
+
+                            ${discountTimerHtml}
+                            </div>
+                            <div class="catalog-card-tools">
+                                <div class="catalog-card-quick-tools">
+                        ${featureEnabled('enableWishlist') ? `<button type="button" class="catalog-quick-icon" data-wishlist-id="${p._id}" onclick="toggleWishlist('${p._id}', event)" aria-label="إضافة للمفضلة" aria-pressed="${isWishlisted(p._id)}"><span class="material-symbols-outlined">${isWishlisted(p._id)?'favorite':'favorite_border'}</span></button>` : ''}
+                        ${featureEnabled('enableCompare') ? `<button type="button" class="catalog-quick-icon" data-compare-id="${p._id}" onclick="toggleCompare('${p._id}', event)" aria-label="مقارنة المنتج" aria-pressed="${isCompared(p._id)}"><span class="material-symbols-outlined">compare_arrows</span></button>` : ''}
+                    </div>
                             <button onclick="event.stopPropagation(); shareProductById('${p._id}')" class="text-on-surface-variant hover:text-primary transition-colors p-2 bg-surface rounded-full border border-outline-variant/30 shrink-0" title="مشاركة">
                                 <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 text-gray-400" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"/>
                                 </svg>
                             </button>
+                            </div>
                         </div>
                         <div class="catalog-product-actions grid grid-cols-2 gap-1.5 sm:gap-2">
                             <button onclick="addToCart('${p._id}'); event.stopPropagation();" class="${!isOutOfStock ? 'bg-primary/20 hover:bg-primary/30 border border-primary/30 text-primary' : 'bg-primary/10 border border-primary/10 text-primary/40 pointer-events-none'} w-full rounded h-10 px-1 sm:px-2 text-[10px] sm:text-[11px] md:text-xs font-bold transition-all flex items-center justify-center gap-1 sm:gap-2" title="أضف للسلة">

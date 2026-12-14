@@ -1,4 +1,4 @@
-const CACHE_NAME = 'technology-store-v11-9-14-pagespeed';
+const CACHE_NAME = 'technology-store-v11-9-16-badges';
 const APP_SHELL = [
   '/',
   '/products',
