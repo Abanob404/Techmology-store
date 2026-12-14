@@ -518,8 +518,67 @@ async function migrateLegacyPasswords() {
     }
   } catch (err) { console.error('Legacy password migration error:', err); }
 }
+// ---- v2.9.16 hotfix: the Christmas offer plate belongs back as the MAIN image ----
+// An earlier build shipped a one-off repair that ran against the live database and swapped each
+// product's main image to the plain photo, parking the offer plate at the end of the gallery.
+// The owner wants the offer plates as the main images, so this
+// puts the plate back on top and keeps the plain photo as the second image so nothing is lost.
+// The grid, the cart, the share card and the OG image all read `image`, so this is what makes the
+// offer show on the card again.
+// Idempotent: a product is only touched while its main image is still the plain photo and the
+// plate is still in its gallery, so a second cold start matches nothing and writes nothing.
+const OFFER_PLATE_MAIN_IMAGE_RESTORES = [
+  { productId: '6a36cfd4d0d4d0e7b40115fa', plateId: 'technology_store/yanqd9vlve8bmunze9aj', photoId: 'technology_store/vkrykomeqqdhrtl5gcb2' },
+  { productId: '6b1ee2283ebac35b0e9a6051', plateId: 'technology_store/jc9fnjawuvhzhqlifqnu', photoId: 'technology_store/f8ljiqhbnyj1p48fajca' },
+  { productId: '6aff5377d9490589f0a6bf34', plateId: 'technology_store/zixiildbradkjdqajlws', photoId: 'technology_store/reom6kgbx4ra6au1axh5' },
+  { productId: '6a733b3946f39d931e05afd3', plateId: 'technology_store/eauvpiu1fyzxnseinr3w', photoId: 'technology_store/bm2rgsoyehgwpcnrf3ra' },
+  { productId: '6a36cfd4d0d4d0e7b40115b2', plateId: 'technology_store/du9jdtqy1vnmvuc6motv', photoId: 'technology_store/o1vbzzmesqwglplzpzfp' },
+  { productId: '6a36cfd4d0d4d0e7b401159d', plateId: 'technology_store/pouactmusdlbgqkw6qcl', photoId: 'technology_store/hxzv1msgbq0cyakleeny' },
+  { productId: '6a36cfd4d0d4d0e7b4011580', plateId: 'technology_store/vtxlfxyjepeed5wa75e2', photoId: 'technology_store/nejnnzqw60uhcydbes6a' }
+];
+let offerPlateMainImageRestoreStarted = false;
+async function restoreOfferPlatesAsMainImages() {
+  if (offerPlateMainImageRestoreStarted) return;
+  offerPlateMainImageRestoreStarted = true;
+  try {
+    const ids = OFFER_PLATE_MAIN_IMAGE_RESTORES.map(fix => fix.productId);
+    // One indexed read. After the first successful run the filter below matches nothing,
+    // so a cold start costs a single $in lookup and writes nothing.
+    const products = await Product.find({ _id: { $in: ids } }).select('title image imagePublicId additionalImages').lean();
+    const ops = [];
+    for (const product of products) {
+      const fix = OFFER_PLATE_MAIN_IMAGE_RESTORES.find(f => f.productId === String(product._id));
+      // Still in the state we expect? Main image is the plain photo...
+      if (!fix || !product.image || !String(product.image).includes(fix.photoId)) continue;
+      const gallery = Array.isArray(product.additionalImages) ? product.additionalImages : [];
+      // ...and the plate is still sitting in the gallery.
+      const plate = gallery.find(a => a && String(a.url || '').includes(fix.plateId));
+      if (!plate || !plate.url) {
+        console.warn(`[offer-plate] no offer plate found in the gallery for ${fix.productId}; left untouched`);
+        continue;
+      }
+      // Every other gallery image keeps its current order; the plain photo takes the first slot.
+      const rest = gallery.filter(a => a !== plate);
+      const nextGallery = [{ url: product.image, publicId: product.imagePublicId || fix.photoId }, ...rest];
+      ops.push({
+        updateOne: {
+          // The filter repeats both "still the photo" and "plate still in the gallery" checks, so
+          // two instances starting at once cannot both write, and a product is never touched twice.
+          filter: { _id: product._id, image: product.image, 'additionalImages.url': plate.url },
+          update: { $set: { image: plate.url, imagePublicId: plate.publicId || fix.plateId, additionalImages: nextGallery } }
+        }
+      });
+    }
+    if (!ops.length) return;
+    const result = await Product.bulkWrite(ops);
+    console.log(`[offer-plate] put the offer plate back as the main image on ${result.modifiedCount} product(s)`);
+  } catch (err) { console.error('Offer plate main image restore error:', err); }
+}
 async function initDefaultAdmin() {
   await migrateLegacyPasswords();
+  // Not awaited: it runs alongside the first request instead of delaying it, and a cold start
+  // that is frozen before it finishes simply retries on the next one (the write is idempotent).
+  restoreOfferPlatesAsMainImages();
   try {
     const count = await AdminUser.countDocuments();
     if (count === 0) {
@@ -561,6 +620,10 @@ const productSchema = new mongoose.Schema({
   category: { type: String, required: true },
   price: { type: Number, required: true },
   oldPrice: { type: Number },
+  // Site-owned offer. The POS sync never reads or writes offerPrice or discountExpiresAt:
+  // `price` stays the regular price the POS owns, and an offer only changes what the customer
+  // pays while it is running. discountExpiresAt is the offer's end date.
+  offerPrice: { type: Number, default: null },
   description: [String],
   image: { type: String, required: true },
   imagePublicId: String,
@@ -596,6 +659,39 @@ const productSchema = new mongoose.Schema({
   visibilityManuallySet: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now, index: true }
 });
+
+// ---- Offers, owned by the site ------------------------------------------------------------------
+// An offer is live when offerPrice is set, below `price`, and discountExpiresAt is in the future.
+// If the POS lowers `price` to offerPrice or below, the offer stops being live by itself: the
+// product simply sells at `price`, which is never more than what the customer was promised.
+function offerEndsAt(product) {
+  const raw = product && product.discountExpiresAt;
+  if (!raw) return 0;
+  const t = new Date(raw).getTime();
+  return Number.isFinite(t) ? t : 0;
+}
+function isOfferLive(product, now = Date.now()) {
+  const offer = Number(product && product.offerPrice);
+  const price = Number(product && product.price);
+  if (!(offer > 0) || !(price > 0) || !(offer < price)) return false;
+  const ends = offerEndsAt(product);
+  return !ends || ends > now;
+}
+function effectivePrice(product, now = Date.now()) {
+  if (isOfferLive(product, now)) return Math.round(Number(product.offerPrice) * 100) / 100;
+  const price = Number(product && product.price);
+  return Number.isFinite(price) && price > 0 ? Math.round(price * 100) / 100 : 0;
+}
+function offerStatus(product, now = Date.now()) {
+  const offer = Number(product && product.offerPrice);
+  if (!(offer > 0)) return 'none';
+  const price = Number(product && product.price);
+  if (!(offer < price)) return 'suspended';
+  const ends = offerEndsAt(product);
+  if (ends && ends <= now) return 'expired';
+  if (!ends) return 'no_end';
+  return 'live';
+}
 
 const Product = mongoose.model('Product', productSchema);
 
@@ -1817,7 +1913,7 @@ const handlePosSync = async (req, res) => {
   try {
     const products = req.body?.products;
     if (!Array.isArray(products) || products.length > 5000) return res.status(400).json({ ok: false, message: 'يجب إرسال مصفوفة أصناف (حتى 5000 صنف)' });
-    const existing = await Product.find({}).select('sku posItemId price oldPrice stockQuantity costPrice source').lean();
+    const existing = await Product.find({}).select('sku posItemId price stockQuantity costPrice source').lean();
     const byId = new Map(), bySku = new Map();
     const add = (map, key, p) => { if (key) { if (!map.has(key)) map.set(key, []); map.get(key).push(p); } };
     for (const p of existing) { add(byId, posId(p.posItemId), p); add(bySku, posSkuKey(p.sku), p); }
@@ -1852,25 +1948,25 @@ const handlePosSync = async (req, res) => {
         if (current && id && posId(current.posItemId) && posId(current.posItemId) !== id) throw new Error('الباركود مرتبط بمعرف POS مختلف');
         if (current && touched.has(String(current._id))) throw new Error('أكثر من صنف POS يطابق نفس المنتج');
         if (current) touched.add(String(current._id));
+        // The POS owns the selling price and nothing else here. Its oldPrice is ignored and no
+        // longer stored: offers belong to the site (offerPrice + discountExpiresAt), and the POS
+        // must never read or write those two fields.
         const modernPrice = Object.prototype.hasOwnProperty.call(item, 'oldPrice');
         const regular = posNumber(item.sale_price_piece ?? item.salePrice ?? item.sale_price ?? item.price);
-        let price = regular, oldPrice = null;
-        if (modernPrice) { price = posNumber(item.price ?? regular); oldPrice = posNumber(item.oldPrice); }
-        else if (posBool(item.is_on_offer ?? item.isOnOffer)) { const offer = posNumber(item.offer_price ?? item.offerPrice); if (offer !== null && offer < regular) { price = offer; oldPrice = regular; } }
+        let price = regular;
+        if (modernPrice) { price = posNumber(item.price ?? regular); }
+        else if (posBool(item.is_on_offer ?? item.isOnOffer)) { const offer = posNumber(item.offer_price ?? item.offerPrice); if (offer !== null && offer < regular) { price = offer; } }
         const stock = posNumber(item.quantity ?? item.stockQuantity);
         const cost = posNumber(item.cost_price_piece ?? item.costPrice ?? item.cost_price ?? item.purchasePrice ?? item.purchase_price);
-        if ([price, oldPrice, stock, cost].some(v => v !== null && !Number.isFinite(v)) || price < 0 || oldPrice < 0 || cost < 0) throw new Error('سعر أو كمية غير صالحة');
+        if ([price, stock, cost].some(v => v !== null && !Number.isFinite(v)) || price < 0 || cost < 0) throw new Error('سعر أو كمية غير صالحة');
         if (stock === null || price === null) throw new Error('السعر والكمية مطلوبان');
         if (!current && !title) throw new Error('اسم الصنف مطلوب لإنشاء منتج جديد');
-        if (oldPrice !== null && oldPrice <= price) oldPrice = null;
         const generated = item.skuGenerated === true || (id && sku.toUpperCase() === `POS-${id}`);
         const finalSku = generated && current && posText(current.sku) ? posText(current.sku) : sku;
         const set = { sku: finalSku, price, stockQuantity: Math.max(0, stock), source: 'pos' };
         if (id) set.posItemId = id;
         if (cost !== null) set.costPrice = cost;
-        if (oldPrice !== null) set.oldPrice = oldPrice;
         const changed = current ? Object.keys(set).filter(k => current[k] !== set[k]) : [];
-        if (current && oldPrice === null && current.oldPrice != null) changed.push('oldPrice');
         const category = sanitizePlainText(item.category, 200) || 'غير مصنف';
         const insert = { title: sanitizePlainText(title, 500), category,
           description: (Array.isArray(item.description) ? item.description : posText(item.description).split(/\r?\n/)).map(v => sanitizePlainText(v, 2000)).filter(Boolean).slice(0, 100),
@@ -1878,15 +1974,16 @@ const handlePosSync = async (req, res) => {
           warranty: sanitizePlainText(item.warranty, 100), isHidden: item.isActive === false };
         // POS brand currently contains supplier data: never expose it as publicBrand.
         if (!current && !insert.title) throw new Error('اسم الصنف غير صالح');
-        plans.push({ current, set, oldPrice, changed, insert, detail, category });
+        plans.push({ current, set, changed, insert, detail, category });
       } catch (err) { failed++; details.push({ ...detail, action: 'failed', reason: posReason(err) }); }
     }
     async function apply(plan) {
-      const { current, set, oldPrice, changed, insert, detail, category } = plan;
+      const { current, set, changed, insert, detail, category } = plan;
       try {
         if (current && !changed.length) { unchanged++; return; }
+        // No $unset of oldPrice any more: the POS neither sets nor clears it. Legacy values stay
+        // readable and untouched, and a sync can never wipe an offer or an old price again.
         const update = { $set: { ...set, lastSyncedAt: new Date() } };
-        if (oldPrice === null) update.$unset = { oldPrice: 1 };
         if (!current) {
           await ensureCategory(category);
           update.$setOnInsert = insert;
@@ -2119,7 +2216,8 @@ app.post('/api/orders', orderLimiter, async (req, res) => {
       else if (hasPos) product = await Product.findOne({ posItemId });
       if (!product || product.isHidden) return res.status(404).json({ success:false, message:`المنتج غير موجود: ${sanitizePlainText(item.title,100)}` });
       const qty = Number(item.quantity); if (!Number.isInteger(qty) || qty < 1 || qty > 99) return res.status(400).json({ success:false, message:`كمية غير صالحة للمنتج: ${product.title}` });
-      let itemPrice = Number(product.price) || 0; let stock = Number(product.stockQuantity) || 0; let sku = product.sku || ''; let variantText = '', variantId='', variantValue='';
+      // The customer is charged what the site showed: the offer price while the offer is live.
+      let itemPrice = effectivePrice(product); let stock = Number(product.stockQuantity) || 0; let sku = product.sku || ''; let variantText = '', variantId='', variantValue='';
       if (item.variant && Array.isArray(product.variants) && product.variants.length) {
         const wanted = typeof item.variant === 'object' ? String(item.variant.value || '') : String(item.variant || '');
         const variant = product.variants.find(v => String(v.value) === wanted || String(v.sku) === wanted);
@@ -2162,8 +2260,31 @@ app.post('/api/orders', orderLimiter, async (req, res) => {
   }
 });
 
+// Recompute a cart subtotal from the catalogue, so a quote reflects the live offer price
+// instead of whatever the browser sent.
+async function quoteSubtotalFromItems(items){
+  let sum=0;
+  for(const item of (Array.isArray(items)?items.slice(0,100):[])){
+    if(!item||typeof item!=='object')continue;
+    let product=null;
+    if(typeof item.productId==='string'&&/^[a-f0-9]{24}$/i.test(item.productId)) product=await Product.findById(item.productId).lean().catch(()=>null);
+    else if(item.sku) product=await Product.findOne({sku:String(item.sku).slice(0,200)}).lean().catch(()=>null);
+    if(!product||product.isHidden)continue;
+    let price=effectivePrice(product);
+    if(item.variant&&Array.isArray(product.variants)&&product.variants.length){
+      const wanted=typeof item.variant==='object'?String(item.variant.value||''):String(item.variant||'');
+      const variant=product.variants.find(v=>String(v.value)===wanted||String(v.sku)===wanted);
+      if(variant&&Number.isFinite(Number(variant.price)))price=Number(variant.price);
+    }
+    const qty=Math.min(99,Math.max(0,Number(item.quantity)||0));
+    sum+=price*qty;
+  }
+  return Math.round(sum*100)/100;
+}
+
 app.post('/api/checkout/quote', publicWriteLimiter, async (req,res)=>{
-  try{await ensureDBConnection();const settings=await getOrCreateSettings();const subtotal=Math.max(0,Number(req.body?.subtotal)||0);const quote=await getShippingQuote(settings,req.body?.deliveryMethod==='shipping'?'shipping':'pickup',req.body?.governorate||'',subtotal);const coupon=await validateCouponCode(req.body?.couponCode||'',subtotal);res.json({shippingAmount:quote.amount,discountAmount:coupon.discount,total:Math.max(0,Math.round((subtotal-coupon.discount+quote.amount)*100)/100),eta:quote.zone?.eta||'',couponCode:coupon.code});}catch(err){res.status(err.statusCode||400).json({message:safeMsg(err,'تعذر حساب الشحن')});}
+  try{await ensureDBConnection();const settings=await getOrCreateSettings();let subtotal=Math.max(0,Number(req.body?.subtotal)||0);
+    if(Array.isArray(req.body?.items)&&req.body.items.length){const priced=await quoteSubtotalFromItems(req.body.items);if(priced>0)subtotal=priced;}const quote=await getShippingQuote(settings,req.body?.deliveryMethod==='shipping'?'shipping':'pickup',req.body?.governorate||'',subtotal);const coupon=await validateCouponCode(req.body?.couponCode||'',subtotal);res.json({shippingAmount:quote.amount,discountAmount:coupon.discount,total:Math.max(0,Math.round((subtotal-coupon.discount+quote.amount)*100)/100),eta:quote.zone?.eta||'',couponCode:coupon.code});}catch(err){res.status(err.statusCode||400).json({message:safeMsg(err,'تعذر حساب الشحن')});}
 });
 app.post('/api/coupons/validate', publicWriteLimiter, async (req,res)=>{try{await ensureDBConnection();const r=await validateCouponCode(req.body?.code,Math.max(0,Number(req.body?.subtotal)||0));res.json({valid:true,code:r.code,discountAmount:r.discount});}catch(err){res.status(err.statusCode||400).json({valid:false,message:safeMsg(err,'كود الخصم غير صالح')});}});
 
@@ -3002,7 +3123,7 @@ app.get('/api/products', optionalAdminAuth, async (req, res) => {
     if (!req.adminUser) {
       // Send only fields used by the public storefront. This keeps mobile payloads small
       // and also guarantees internal supplier/Cloudinary management fields stay private.
-      query = query.select('title category price oldPrice description image additionalImages.url stockQuantity sku posItemId warranty publicBrand discountExpiresAt createdAt isFeatured merchPriority merchTier customBadge tags seoTitle seoDescription variants');
+      query = query.select('title category price offerPrice oldPrice description image additionalImages.url stockQuantity sku posItemId warranty publicBrand discountExpiresAt createdAt isFeatured merchPriority merchTier customBadge tags seoTitle seoDescription variants');
     }
 
     const products = await query.lean();
@@ -4287,6 +4408,76 @@ app.post('/api/admin/products/bulk-action', requireAdminAuth, requirePermission(
 });
 
 // V10.9 — dedicated, paginated missing-image queue. Never changes other product fields.
+// ---- Site offers: pick products, set a percentage or a fixed price, set an end date ----
+app.get('/api/admin/offers', requireAdminAuth, requirePermission('edit_product'), async (req, res) => {
+  try {
+    await ensureDBConnection();
+    const rows = await Product.find({}).select('title category price offerPrice discountExpiresAt image isHidden').sort({ createdAt: -1 }).lean();
+    const now = Date.now();
+    const products = rows.map(p => ({
+      _id: String(p._id), title: p.title, category: p.category,
+      price: Number(p.price) || 0, offerPrice: Number(p.offerPrice) || 0,
+      discountExpiresAt: p.discountExpiresAt || null, status: offerStatus(p, now)
+    }));
+    const offers = products.filter(p => p.offerPrice > 0);
+    res.set('Cache-Control', 'no-store').json({
+      products, offers,
+      live: offers.filter(o => o.status === 'live' || o.status === 'no_end').length,
+      suspended: offers.filter(o => o.status === 'suspended').length,
+      expired: offers.filter(o => o.status === 'expired').length
+    });
+  } catch (err) { (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر تحميل العروض' })); }
+});
+
+app.post('/api/admin/offers', requireAdminAuth, requirePermission('edit_product'), async (req, res) => {
+  try {
+    await ensureDBConnection();
+    const updates = Array.isArray(req.body?.updates) ? req.body.updates.slice(0, 200) : [];
+    if (!updates.length) return res.status(400).json({ message: 'اختر منتجاً واحداً على الأقل' });
+    const ids = updates.map(u => String((u && u.id) || '')).filter(id => /^[a-f0-9]{24}$/i.test(id));
+    const rows = await Product.find({ _id: { $in: ids } }).select('title price offerPrice discountExpiresAt').lean();
+    const byId = new Map(rows.map(r => [String(r._id), r]));
+    const ops = [], errors = [];
+    const now = Date.now();
+    for (const update of updates) {
+      const id = String((update && update.id) || '');
+      const product = byId.get(id);
+      if (!product) { errors.push({ id, message: 'المنتج غير موجود' }); continue; }
+      const mode = ['percent', 'fixed', 'clear'].includes(update.mode) ? update.mode : 'percent';
+      if (mode === 'clear') {
+        // Stopping an offer never touches price: it only clears the two site-owned fields.
+        ops.push({ updateOne: { filter: { _id: product._id, price: product.price }, update: { $set: { offerPrice: null, discountExpiresAt: null } } } });
+        continue;
+      }
+      const price = Number(product.price) || 0;
+      if (!(price > 0)) { errors.push({ id, title: product.title, message: 'سعر المنتج غير صالح' }); continue; }
+      let offerPrice;
+      if (mode === 'percent') {
+        const percent = Number(update.value);
+        if (!(percent > 0 && percent < 100)) { errors.push({ id, title: product.title, message: 'النسبة لازم تكون بين 1 و99' }); continue; }
+        offerPrice = Math.round(price * (1 - percent / 100) * 100) / 100;
+      } else {
+        offerPrice = Math.round(Number(update.value) * 100) / 100;
+        if (!(offerPrice > 0)) { errors.push({ id, title: product.title, message: 'سعر العرض غير صالح' }); continue; }
+      }
+      if (!(offerPrice < price)) { errors.push({ id, title: product.title, message: 'سعر العرض لازم يكون أقل من سعر المنتج' }); continue; }
+      let ends = null;
+      if (update.endsAt) {
+        ends = new Date(update.endsAt);
+        if (!Number.isFinite(ends.getTime())) { errors.push({ id, title: product.title, message: 'تاريخ النهاية غير صالح' }); continue; }
+        if (ends.getTime() <= now) { errors.push({ id, title: product.title, message: 'تاريخ النهاية لازم يكون في المستقبل' }); continue; }
+      }
+      // The filter repeats the price we read, so an offer is never written against a price the
+      // POS changed in the meantime.
+      ops.push({ updateOne: { filter: { _id: product._id, price: product.price }, update: { $set: { offerPrice, discountExpiresAt: ends } } } });
+    }
+    let modified = 0;
+    if (ops.length) { const result = await Product.bulkWrite(ops); modified = result.modifiedCount; }
+    await logActivity('عروض الموقع', `تم تحديث عروض ${modified} منتج`, req.adminUser.username);
+    res.set('Cache-Control', 'no-store').json({ success: true, modified, skipped: ops.length - modified, errors });
+  } catch (err) { (console.error('[route-error]', err), res.status(500).json({ message: 'تعذر حفظ العروض' })); }
+});
+
 app.get('/api/admin/products/missing-images', requireAdminAuth, requirePermission('edit_product'), async (req, res) => {
   try {
     await ensureDBConnection();
@@ -4331,14 +4522,22 @@ app.put('/api/admin/products/:id/missing-image', requireAdminAuth, requirePermis
   try {
     await ensureDBConnection();
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: 'معرّف المنتج غير صالح' });
-    if (!req.files?.image || Array.isArray(req.files.image)) {
-      return res.status(400).json({ message: 'اختر صورة واحدة للمنتج' });
+    const incomingFiles = req.files?.image
+      ? (Array.isArray(req.files.image) ? req.files.image : [req.files.image])
+      : (req.files?.images ? (Array.isArray(req.files.images) ? req.files.images : [req.files.images]) : []);
+    if (!incomingFiles.length) {
+      return res.status(400).json({ message: 'اختر صورة واحدة على الأقل للمنتج' });
     }
-    const [file] = validateImageFiles(req.files.image);
+    const [file] = validateImageFiles(incomingFiles);
     const settings = await getOrCreateSettings();
-    const existing = await Product.findById(req.params.id).select('_id title image').lean();
+    const existing = await Product.findById(req.params.id).select('_id title image imagePublicId additionalImages').lean();
     if (!existing) return res.status(404).json({ message: 'المنتج غير موجود' });
-    if (!isMissingProductImage(existing.image, settings.defaultProductImage)) {
+    // slot=auto is what the multi-file queue uses: the first file fills the empty main image, and
+    // every later file is appended to the gallery in the order it was picked. slot=main keeps the
+    // original single-file behaviour and still refuses to overwrite an existing image.
+    const slot = String(req.query.slot || 'main') === 'auto' ? 'auto' : 'main';
+    const hasMainImage = !isMissingProductImage(existing.image, settings.defaultProductImage);
+    if (slot === 'main' && hasMainImage) {
       return res.status(409).json({ message: 'المنتج لديه صورة بالفعل. استخدم تعديل المنتج لتغييرها.' });
     }
     const uploaded = await cloudinary.uploader.upload(file.tempFilePath, {
@@ -4346,16 +4545,34 @@ app.put('/api/admin/products/:id/missing-image', requireAdminAuth, requirePermis
       transformation: [{ width: 1600, height: 1600, crop: 'limit' }]
     });
     uploadedPublicId = uploaded.public_id;
+    if (slot === 'auto' && hasMainImage) {
+      // Append to the gallery, and never store the same picture twice.
+      const gallery = Array.isArray(existing.additionalImages) ? existing.additionalImages : [];
+      const already = gallery.some(a => a && (String(a.publicId || '') === uploaded.public_id || String(a.url || '') === uploaded.secure_url));
+      if (already) {
+        return res.setHeader('Cache-Control', 'no-store').json({ success: true, duplicate: true, slot: 'gallery', filename: file.name, product: existing });
+      }
+      const appended = await Product.findByIdAndUpdate(
+        req.params.id,
+        { $push: { additionalImages: { url: uploaded.secure_url, publicId: uploaded.public_id } } },
+        { new: true, projection: { _id: 1, title: 1, image: 1, imagePublicId: 1, additionalImages: 1 } }
+      ).lean();
+      if (!appended) return res.status(409).json({ message: 'تم تعديل المنتج من مستخدم آخر. حدّث القائمة.' });
+      savedToDb = true;
+      await logActivity('إضافة صورة منتج', `تمت إضافة صورة إلى معرض المنتج: ${appended.title}`, req.adminUser.username);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ success: true, slot: 'gallery', filename: file.name, product: appended });
+    }
     const updated = await Product.findOneAndUpdate(
       { _id: req.params.id, ...buildMissingProductImageFilter(settings.defaultProductImage) },
       { $set: { image: uploaded.secure_url, imagePublicId: uploaded.public_id } },
-      { new: true, projection: { _id: 1, title: 1, image: 1, imagePublicId: 1 } }
+      { new: true, projection: { _id: 1, title: 1, image: 1, imagePublicId: 1, additionalImages: 1 } }
     ).lean();
     if (!updated) return res.status(409).json({ message: 'تمت إضافة صورة لهذا المنتج من مستخدم آخر. حدّث القائمة.' });
     savedToDb = true;
     await logActivity('إضافة صورة منتج', `تم رفع الصورة الأساسية للمنتج: ${updated.title}`, req.adminUser.username);
     res.setHeader('Cache-Control', 'no-store');
-    return res.json({ success: true, product: updated });
+    return res.json({ success: true, slot: 'main', filename: file.name, product: updated });
   } catch (err) {
     console.error('Missing product image upload error:', err);
     return res.status(err.statusCode || 500).json({ message: safeMsg(err, 'تعذر رفع صورة المنتج. جرّب مرة أخرى.') });
@@ -4827,4 +5044,4 @@ if (require.main === module) {
 module.exports = app;
 module.exports.handler = serverless(app);
 // Internals used only by the automated tests in /tests (never exposed over HTTP).
-module.exports.__internals = { initDefaultAdmin, migrateLegacyPasswords, validateEnvironment, isWeakSecret, createRateLimiter, rateLimitHit, rateLimitPeek, getClientIp, hashPassword, verifyPassword, generateTotpCode, createAdminSession, ensureDBConnection };
+module.exports.__internals = { initDefaultAdmin, migrateLegacyPasswords, restoreOfferPlatesAsMainImages, validateEnvironment, isWeakSecret, createRateLimiter, rateLimitHit, rateLimitPeek, getClientIp, hashPassword, verifyPassword, generateTotpCode, createAdminSession, ensureDBConnection };

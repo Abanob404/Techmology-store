@@ -65,7 +65,7 @@
           <h4 title="${esc(item.title)}">${esc(item.title || 'منتج بدون اسم')}</h4>
           <p class="missing-images-sku" dir="auto">SKU: ${esc(item.sku || '—')}</p>
           <strong class="missing-images-price">${money(item.price)}</strong>
-          <p class="missing-images-progress" role="status" id="missing-image-progress-${id}">${busy ? 'جاري رفع الصورة...' : ''}</p>
+          <p class="missing-images-progress" role="status" id="missing-image-progress-${id}">${busy ? `جاري رفع ${state.batch ? state.batch.index + ' من ' + state.batch.total : 'الصور'}...` : ''}</p>
           <button type="button" data-action="upload" data-id="${id}" ${busy ? 'disabled' : ''} class="missing-images-upload-btn"><span class="material-symbols-outlined">${busy ? 'progress_activity' : 'cloud_upload'}</span>${busy ? 'جاري الحفظ...' : 'رفع صورة مباشرة'}</button>
           <button type="button" data-action="edit" data-id="${id}" class="missing-images-edit-btn">تعديل المنتج بالكامل</button>
         </div>
@@ -109,45 +109,72 @@
     } catch (_) { /* Existing admin product KPIs remain available if the endpoint is offline. */ }
   }
 
-  async function uploadImage(id, file) {
+  // Show the new cover on the card while the list is about to drop the product.
+  function showCover(id, url) {
+    const card = document.querySelector(`.missing-images-card[data-product-id="${id}"]`);
+    if (!card || !url) return;
+    const holder = card.querySelector('.missing-images-placeholder');
+    if (holder) holder.innerHTML = `<img src="${esc(url)}" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:10px">`;
+    card.classList.add('missing-images-done');
+  }
+
+  // Upload a whole selection, in the order it was picked, one file per request so a single bad
+  // file cannot take the rest of the batch down with it.
+  async function uploadBatch(id, files) {
     if (!hasPermission('edit_product') || !tidyId(id)) return;
-    if (state.uploading) { toast('انتظر حتى يكتمل رفع الصورة الحالية.'); return; }
-    if (!file) return;
-    if (!['image/png','image/jpeg','image/webp'].includes(file.type)) return showError('اختر صورة JPG أو PNG أو WebP فقط.');
+    if (state.uploading) { toast('انتظر حتى يكتمل الرفع الحالي.'); return; }
+    const all = Array.from(files || []);
+    const list = all.filter(f => f && ['image/png', 'image/jpeg', 'image/webp'].includes(f.type));
+    const wrongType = all.length - list.length;
+    if (!list.length) return showError('اختر صور JPG أو PNG أو WebP فقط.');
     state.uploading = id;
+    state.batch = { id, total: list.length, index: 0 };
+    state.pendingError = '';
     showError('');
     render();
     const progress = msg => { const el = $('missing-image-progress-' + id); if (el) el.textContent = msg; };
-    try {
-      if (!window.TechImageOptimizer?.optimizeFile) throw new Error('أداة ضغط الصور غير متاحة. حدّث الصفحة.');
-      progress('جاري تصغير الصورة وتحويلها إلى WebP...');
-      const optimized = await window.TechImageOptimizer.optimizeFile(file, { maxDimension: 1600, quality: .80 });
-      progress('تم ضغط الصورة. جاري رفعها وحفظها...');
-      const formData = new FormData();
-      formData.append('image', optimized.file);
-      const data = await jsonFetch(`/api/admin/products/${id}/missing-image`, { method: 'PUT', body: formData });
-      if (data.product?.image) {
-        const p = (window.adminProducts || []).find(p => String(p._id) === id);
-        if (p) { p.image = data.product.image; p.imagePublicId = data.product.imagePublicId; }
-        if (typeof updateProductInventoryKpis === 'function') updateProductInventoryKpis();
-        if (typeof filterAdminProducts === 'function') filterAdminProducts(true);
+    const failed = [];
+    let ok = 0, skipped = 0, cover = '';
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i];
+      state.batch.index = i + 1;
+      try {
+        progress(`جاري رفع ${i + 1} من ${list.length}: ${file.name}`);
+        if (!window.TechImageOptimizer?.optimizeFile) throw new Error('أداة ضغط الصور غير متاحة. حدّث الصفحة.');
+        const optimized = await window.TechImageOptimizer.optimizeFile(file, { maxDimension: 1600, quality: .80 });
+        const formData = new FormData();
+        formData.append('image', optimized.file, optimized.file.name || file.name || 'image.webp');
+        // slot=auto: the first file fills the empty main image, the rest join the gallery.
+        const data = await jsonFetch(`/api/admin/products/${id}/missing-image?slot=auto`, { method: 'PUT', body: formData });
+        if (data.duplicate) { skipped++; progress(`مكررة، تم تخطيها: ${file.name}`); continue; }
+        const product = data.product || {};
+        if (product.image) {
+          cover = product.image;
+          const cached = (window.adminProducts || []).find(x => String(x._id) === id);
+          if (cached) { cached.image = product.image; cached.imagePublicId = product.imagePublicId; cached.additionalImages = product.additionalImages || cached.additionalImages; }
+        }
+        ok++;
+      } catch (err) {
+        failed.push({ name: file.name || 'ملف', reason: err.message || 'خطأ غير معروف' });
       }
-      const a = window.TechImageOptimizer.readable(file.size);
-      const b = window.TechImageOptimizer.readable(optimized.outputBytes);
-      toast(`✅ تم رفع صورة المنتج بنجاح (${a} ← ${b})`);
-      // If the last product on a non-first page was fixed, stay on the previous valid page.
-      const nextPage = state.page > 1 && state.items.length === 1 ? state.page - 1 : state.page;
-      state.uploading = '';
-      await load(nextPage);
-    } catch (error) {
-      showError('تعذر رفع الصورة: ' + error.message);
-      toast('❌ ' + error.message);
-      state.uploading = '';
-      render();
-    } finally {
-      state.uploading = '';
     }
+    state.uploading = '';
+    state.batch = null;
+    if (typeof updateProductInventoryKpis === 'function') updateProductInventoryKpis();
+    if (typeof filterAdminProducts === 'function') filterAdminProducts(true);
+    const parts = [`تم رفع ${ok} صورة`];
+    if (skipped) parts.push(`${skipped} صورة مكررة اتخطت`);
+    if (wrongType) parts.push(`${wrongType} ملف مش صورة اتخطى`);
+    if (failed.length) parts.push(`${failed.length} فشلت`);
+    state.pendingError = failed.length ? 'فشل رفع: ' + failed.map(f => `${f.name} (${f.reason})`).join(' · ') : '';
+    toast((failed.length ? '⚠️ ' : '✅ ') + parts.join(' · '));
+    if (cover) showCover(id, cover);
+    const nextPage = state.page > 1 && state.items.length === 1 ? state.page - 1 : state.page;
+    if (failed.length) { showError(state.pendingError); render(); }
+    else await load(nextPage);
+    if (state.pendingError) showError(state.pendingError);
   }
+
   let searchTimeout;
   function boot() {
     const input = $('missingImageFile');
@@ -166,13 +193,13 @@
     });
     input.addEventListener('change', () => {
       const id = tidyId(input.dataset.targetId);
-      const file = input.files?.[0];
-      if (id && file) uploadImage(id, file);
+      const files = input.files ? Array.from(input.files) : [];
+      if (id && files.length) uploadBatch(id, files);
       input.value = '';
     });
     grid.addEventListener('dragover', e => { const card = e.target.closest('.missing-images-card'); if (!card || state.uploading) return; e.preventDefault(); card.classList.add('missing-images-drop'); });
     grid.addEventListener('dragleave', e => { const card = e.target.closest('.missing-images-card'); if (card && !card.contains(e.relatedTarget)) card.classList.remove('missing-images-drop'); });
-    grid.addEventListener('drop', e => { const card = e.target.closest('.missing-images-card'); if (!card) return; e.preventDefault(); card.classList.remove('missing-images-drop'); const id = tidyId(card.dataset.productId); if (id && e.dataTransfer?.files?.length) uploadImage(id, e.dataTransfer.files[0]); });
+    grid.addEventListener('drop', e => { const card = e.target.closest('.missing-images-card'); if (!card) return; e.preventDefault(); card.classList.remove('missing-images-drop'); const id = tidyId(card.dataset.productId); const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : []; if (id && files.length) uploadBatch(id, files); });
     $('missingImageSearch')?.addEventListener('input', e => { state.query = e.target.value.trim(); clearTimeout(searchTimeout); searchTimeout = setTimeout(() => load(1), 300); });
     $('missingImageCategory')?.addEventListener('change', e => { state.category = e.target.value; load(1); });
     $('missingImageVisibility')?.addEventListener('change', e => { state.visibility = e.target.value; load(1); });

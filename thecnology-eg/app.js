@@ -34,6 +34,23 @@ function trackMetaEvent(name, params = {}) {
 }
 window.trackMetaEvent = trackMetaEvent;
 let globalProducts = [];
+
+// v2.9.17 — a live site offer becomes the price the customer pays, with the regular price kept as
+// oldPrice. Every surface already renders price + oldPrice (card, product page, modal, search,
+// structured data, cart), so one conversion here covers them all and nothing can disagree.
+function applySiteOffers(list) {
+    const now = Date.now();
+    return (Array.isArray(list) ? list : []).map(product => {
+        if (!product || typeof product !== 'object') return product;
+        const offer = Number(product.offerPrice);
+        const price = Number(product.price);
+        if (!(offer > 0) || !(price > 0) || !(offer < price)) return product;
+        const ends = product.discountExpiresAt ? new Date(product.discountExpiresAt).getTime() : 0;
+        if (ends && !(ends > now)) return product;
+        return Object.assign({}, product, { oldPrice: price, price: offer });
+    });
+}
+
 let currentPage = 1;
 const ITEMS_PER_PAGE = 16;
 const OFFERS_CATEGORY_KEY = '__store_offers__';
@@ -99,7 +116,7 @@ function isActiveCatalogOffer(product, now = Date.now()) {
     return window.TechMerch?.isActiveOffer(product, now) ?? false;
 }
 let activeCategory = normalizeCatalogCategory(sessionStorage.getItem('tech_activeCategory') || 'all');
-let activeSearchTerm = sessionStorage.getItem('tech_activeSearch') || "";
+let activeSearchTerm = "";   // v2.9.17: a stored search no longer re-applies on load; see the URL sync at the end of this file.
 let currentSort = sessionStorage.getItem('tech_currentSort') || "featured";
 let activeBrand = sessionStorage.getItem('tech_activeBrand') || '';
 let minPriceFilter = sessionStorage.getItem('tech_minPrice') || '';
@@ -659,7 +676,7 @@ async function fetchProducts() {
         let analyticsPromise = null;
 
         const allFetchedProducts = await productsPromise;
-        globalProducts = (Array.isArray(allFetchedProducts) ? allFetchedProducts : []).filter(p => {
+        globalProducts = applySiteOffers(Array.isArray(allFetchedProducts) ? allFetchedProducts : []).filter(p => {
             const hasValidImage = !!(p.image && !isPlaceholderImage(p.image));
             return !p.isHidden && hasValidImage;
         });
@@ -3061,5 +3078,31 @@ document.addEventListener('DOMContentLoaded',()=>{
     setTimeout(()=>{bindCommerceTracking();bindCheckoutFields();installOrderTrackingV9();syncCart('cart');},350);
     bindShareAndWhatsApp();
     const mo=new MutationObserver(()=>bindCheckoutFields());mo.observe(document.body,{childList:true,subtree:true});setTimeout(()=>mo.disconnect(),15000);
+  });
+})();
+
+/* v2.9.17 — the catalog search belongs to the URL, not to the tab.
+   The saved term was re-applied on every storefront load, so the store could come up pinned to
+   an old search with nothing on screen explaining why. The term now survives a reload through
+   ?search= only, and a plain visit always opens the full catalogue. */
+(function () {
+  'use strict';
+  var inputs = document.querySelectorAll('#searchInput, #mobileCatalogSearch, input[placeholder="ابحث في الكتالوج..."]');
+  if (!inputs.length) return;
+  var timer = null;
+  function sync(value) {
+    try {
+      var url = new URL(location.href);
+      var v = String(value || '').trim();
+      if (v) url.searchParams.set('search', v); else url.searchParams.delete('search');
+      history.replaceState(history.state, '', url.toString());
+    } catch (_) {}
+  }
+  Array.prototype.forEach.call(inputs, function (el) {
+    el.addEventListener('input', function () {
+      var value = el.value;
+      clearTimeout(timer);
+      timer = setTimeout(function () { sync(value); }, 350);
+    });
   });
 })();

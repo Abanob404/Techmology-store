@@ -37,6 +37,7 @@
     <link rel="stylesheet" href="occasions-admin.css?v=296">
     <link rel="stylesheet" href="occasions-themes.css?v=296">
     <link rel="stylesheet" href="missing-images-admin.css">
+    <link rel="stylesheet" href="offers-admin.css?v=2917">
     <link rel="stylesheet" href="redesign-tokens.css">
     <link rel="stylesheet" href="redesign-admin.css">
 
@@ -115,6 +116,9 @@
                 </button>
                 <button onclick="switchTab('missing-images')" id="tab-missing-images" class="admin-tab w-full flex items-center gap-3 px-4 py-3 rounded-lg text-on-surface-variant font-bold text-sm transition-all hover:bg-surface-variant/50" style="display:none">
                     <span class="material-symbols-outlined text-[20px]">add_photo_alternate</span><span>منتجات بدون صور</span><b id="missingImagesNavCount" hidden>0</b>
+                </button>
+                <button onclick="switchTab('offers')" id="tab-offers" class="admin-tab w-full flex items-center gap-3 px-4 py-3 rounded-lg text-on-surface-variant font-bold text-sm transition-all hover:bg-surface-variant/50">
+                    <span class="material-symbols-outlined text-[20px]">local_offer</span><span>العروض والخصومات</span><b id="offersNavCount" hidden>0</b>
                 </button>
                 <button onclick="switchTab('media')" id="tab-media" class="admin-tab w-full flex items-center gap-3 px-4 py-3 rounded-lg text-on-surface-variant font-bold text-sm transition-all hover:bg-surface-variant/50">
                     <span class="material-symbols-outlined text-[20px]">photo_library</span> الصور والوسائط
@@ -256,7 +260,50 @@
             <p id="missingImageNotice" class="missing-images-notice" role="alert" hidden></p>
             <div id="missingImageGrid" class="missing-images-grid" aria-live="polite"><div class="missing-images-loading">افتح التبويب لعرض المنتجات التي تحتاج صورًا.</div></div>
             <div class="missing-images-footer"><span id="missingImageRange" aria-live="polite">—</span><div class="missing-images-pages"><button type="button" id="missingImagesPrev">السابق</button><button type="button" id="missingImagesNext">التالي</button></div></div>
-            <input id="missingImageFile" type="file" accept="image/jpeg,image/png,image/webp" hidden aria-label="اختيار صورة المنتج">
+            <input id="missingImageFile" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden aria-label="اختيار صور المنتج — يمكن اختيار أكثر من صورة">
+          </section>
+        </div>
+
+        <!-- ========= Site offers: price owned by the POS, offer owned by the site ========= -->
+        <div id="panel-offers" class="tab-panel hidden">
+          <section class="offers-page">
+            <div class="offers-head">
+              <div>
+                <span class="offers-eyebrow"><span class="material-symbols-outlined">local_offer</span> عروض الموقع</span>
+                <h3>العروض والخصومات</h3>
+                <p>سعر المنتج مملوك للـ POS ومش بيتغيّر من هنا. اللي بتحدده في الشاشة دي سعر عرض مؤقت وتاريخ نهايته، والموقع بيبيع بسعر العرض لحد التاريخ ده، وبعدها بيرجع لسعر المنتج تلقائيًا.</p>
+              </div>
+              <div class="offers-counts">
+                <div><strong id="offersLiveCount">—</strong><small>عرض نشط</small></div>
+                <div><strong id="offersSuspendedCount">—</strong><small>عرض موقوف</small></div>
+              </div>
+            </div>
+            <p id="offersWarning" class="offers-warning" role="alert" hidden></p>
+            <div class="offers-builder">
+              <div class="offers-builder-row">
+                <label>نوع الخصم
+                  <select id="offersMode"><option value="percent">نسبة %</option><option value="fixed">سعر ثابت</option></select>
+                </label>
+                <label>القيمة
+                  <input id="offersValue" type="number" min="1" step="1" inputmode="numeric" placeholder="مثال 15">
+                </label>
+                <label>ينتهي في
+                  <input id="offersEndsAt" type="datetime-local">
+                </label>
+                <button type="button" id="offersApply">تطبيق على المحدد</button>
+                <button type="button" id="offersStop">إيقاف عروض المحدد</button>
+              </div>
+              <div class="offers-picker-toolbar">
+                <input type="search" id="offersSearch" placeholder="ابحث باسم المنتج أو القسم..." aria-label="بحث في المنتجات">
+                <span id="offersSelected">0 محدد</span>
+              </div>
+              <div id="offersPicker" class="offers-picker" aria-live="polite"></div>
+            </div>
+            <div class="offers-list-wrap">
+              <h4>العروض الحالية</h4>
+              <div id="offersList" class="offers-list" aria-live="polite"></div>
+            </div>
+            <p id="offersNotice" class="offers-notice" role="status"></p>
           </section>
         </div>
 
@@ -1359,6 +1406,7 @@
             if (tabName === 'orders' && window.loadOrders) window.loadOrders(window.ordersPage || 1);
             if (tabName === 'missing-images' && window.loadMissingImageProducts) window.loadMissingImageProducts(1);
             if (tabName === 'media' && window.loadMediaCenter) window.loadMediaCenter();
+            if (tabName === 'offers' && window.loadAdminOffers) window.loadAdminOffers();
             if (tabName === 'analytics' && window.loadAnalytics) window.loadAnalytics();
             if (tabName === 'logs' && window.fetchAdminLogs) window.fetchAdminLogs();
 
@@ -1391,6 +1439,7 @@
     <script src="merch-ranking.js" defer></script>
     <script src="admin.js" defer></script>
     <script src="missing-images-admin.js" defer></script>
+    <script src="offers-admin.js?v=2917" defer></script>
     <script src="merch-admin.js" defer></script>
     <script src="admin-insights.js" defer></script>
     <script src="maintenance-admin.js" defer></script>

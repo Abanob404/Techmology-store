@@ -73,3 +73,26 @@
   }
   return { isActiveOffer, availableQuantity, engagement, merchandisingScore, searchRelevance, compare, isLowValueCable };
 });
+
+/* v2.9.17 — offers are owned by the site. An offer is live when offerPrice is set, below `price`,
+   and discountExpiresAt is in the future; the POS never reads or writes either field. */
+(function () {
+  'use strict';
+  if (!window.TechMerch) return;
+  var stamp = function (v) { var t = v ? new Date(v).getTime() : 0; return Number.isFinite(t) ? t : 0; };
+  function effectivePrice(p, now) {
+    now = now || Date.now();
+    var offer = Number(p && p.offerPrice), price = Number(p && p.price);
+    if (offer > 0 && price > 0 && offer < price && (!p.discountExpiresAt || stamp(p.discountExpiresAt) > now)) return offer;
+    return price > 0 ? price : 0;
+  }
+  function isActiveOffer(p, now) {
+    now = now || Date.now();
+    var offer = Number(p && p.offerPrice), price = Number(p && p.price);
+    if (offer > 0 && price > 0 && offer < price) return !p.discountExpiresAt || stamp(p.discountExpiresAt) > now;
+    var original = Number(p && p.oldPrice);
+    return original > price && price > 0 && (!p.discountExpiresAt || stamp(p.discountExpiresAt) > now);
+  }
+  window.TechMerch.effectivePrice = effectivePrice;
+  window.TechMerch.isActiveOffer = isActiveOffer;
+})();

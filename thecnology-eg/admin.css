@@ -118,6 +118,13 @@
 #panel-products .row-action .material-symbols-outlined{font-size:19px!important}
 #panel-products .products-table-meta{min-height:52px!important;padding:11px 16px!important;font-size:12px!important}
 #panel-products .products-pagination{min-height:58px!important}
+/* Variant products: the stock lives on the variants, so the row shows it read-only instead of
+   offering a stepper that would write a field the storefront never reads. */
+#panel-products .stock-stepper--locked{gap:6px;justify-content:center}
+#panel-products .stock-stepper--locked input{opacity:.75;cursor:not-allowed}
+#panel-products .stock-stepper-hint{font-size:10px!important;font-weight:800;color:rgb(var(--color-on-surface-variant));white-space:nowrap}
+#panel-products .stock-stepper button:disabled,#panel-products .stock-stepper input:disabled{opacity:.45;cursor:not-allowed}
+#panel-products .v101-bulk-toolbar button:disabled,#panel-products .v101-bulk-toolbar select:disabled,#panel-products .v101-bulk-toolbar input:disabled{opacity:.45;cursor:not-allowed}
 #v102ProductSortWrap{display:flex;align-items:center;gap:8px;margin-inline-start:auto}
 #v102ProductSortWrap label{font-size:11px!important;color:rgb(var(--color-on-surface-variant));font-weight:800}
 #v102ProductSort{min-width:190px!important;height:42px!important;min-height:42px!important;padding:8px 10px!important}
@@ -297,3 +304,11 @@ html.dark select option:checked{background-color:#1a8fd6;color:#ffffff}
 .v29-attention .material-symbols-outlined{font-size:18px;color:rgb(var(--color-primary))}
 @media(max-width:1023px){.v29-sub{max-width:52vw}}
 @media(max-width:767px){.v29-shortcuts{grid-template-columns:repeat(2,1fr)}.v10-global-search{display:none!important}.v29-sub{font-size:10px}}
+/* Media centre: every tile is a link into the product or the settings that own the image. */
+.media-tile{position:relative;cursor:pointer;transition:transform .16s ease,box-shadow .16s ease,border-color .16s ease}
+.media-tile:hover,.media-tile:focus-visible{transform:translateY(-2px);border-color:rgb(var(--color-primary)/.55);box-shadow:0 10px 26px rgb(0 0 0/.16);outline:none}
+.media-tile__kind{position:absolute;top:8px;inset-inline-start:8px;z-index:2;padding:3px 8px;border-radius:999px;font-size:10px;font-weight:800;background:rgb(0 0 0/.55);color:#fff;backdrop-filter:blur(4px)}
+.media-tile__kind.is-main{background:rgb(var(--color-primary));color:rgb(var(--color-on-primary))}
+.media-tile__overlay{position:absolute;inset:0;z-index:3;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;font-weight:900;color:#fff;background:rgb(8 20 34/.62);opacity:0;transition:opacity .16s ease;pointer-events:none}
+.media-tile:hover .media-tile__overlay,.media-tile:focus-visible .media-tile__overlay{opacity:1}
+.media-tile__overlay .material-symbols-outlined{font-size:18px}

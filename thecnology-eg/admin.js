@@ -66,6 +66,15 @@ window.handleAdminImageError = function(img) {
 // State
 // ==========================================
 window.adminProducts = [];
+// One stock number everywhere. Variant products carry their stock on the variants, so the parent
+// field is stale: the admin row must show the same figure the storefront sells against.
+function adminAvailableQuantity(p) {
+    if (Array.isArray(p && p.variants) && p.variants.length) {
+        return p.variants.reduce((sum, v) => sum + Math.max(0, Number(v && v.stockQuantity) || 0), 0);
+    }
+    return Math.max(0, Number(p && p.stockQuantity) || 0);
+}
+window.adminAvailableQuantity = adminAvailableQuantity;
 window.filteredProducts = [];
 window.currentPage = 1;
 
@@ -502,7 +511,9 @@ function renderProductsPage() {
 
     const fallbackImage = adminSafeImageUrl(window.defaultProductImage);
     table.innerHTML = pageProducts.map(p => {
-        const qty = Math.max(0, Number(p.stockQuantity) || 0);
+        const variantList = Array.isArray(p.variants) ? p.variants : [];
+        const hasVariants = variantList.length > 0;
+        const qty = adminAvailableQuantity(p);
         const isLowStock = qty > 0 && qty <= 3;
         const isOutOfStock = qty <= 0;
         const isHidden = p.isHidden === true;
@@ -538,11 +549,14 @@ function renderProductsPage() {
                 <td><span class="product-category-pill">${category}</span></td>
                 <td><strong class="product-price-cell">${price}<small> ج.م</small></strong></td>
                 <td class="text-center">
-                    <div class="stock-stepper">
+                    ${hasVariants ? `<div class="stock-stepper stock-stepper--locked" title="المخزون محدد من خيارات المنتج. عدّله من «تعديل المنتج».">
+                        <input type="number" value="${qty}" disabled aria-label="كمية ${title}">
+                        <span class="stock-stepper-hint">من الخيارات</span>
+                    </div>` : `<div class="stock-stepper">
                         ${hasPermission('edit_product') ? `<button type="button" onclick="adjustProductQuantity('${p._id}', -1)" ${qty <= 0 ? 'disabled' : ''} aria-label="إنقاص الكمية"><span class="material-symbols-outlined">remove</span></button>` : ''}
                         <input type="number" id="qty-${p._id}" value="${qty}" min="0" ${hasPermission('edit_product') ? '' : 'disabled'} onchange="updateQuantity('${p._id}')" aria-label="كمية ${title}">
                         ${hasPermission('edit_product') ? `<button type="button" onclick="adjustProductQuantity('${p._id}', 1)" aria-label="زيادة الكمية"><span class="material-symbols-outlined">add</span></button>` : ''}
-                    </div>
+                    </div>`}
                 </td>
                 <td class="text-center">
                     <div class="status-stack">
@@ -607,7 +621,7 @@ window.filterAdminProducts = function(preservePage = false) {
         const textMatch = !query || title.includes(query) || sku.includes(query) || brand.includes(query);
         const categoryMatch = !categoryFilter || category === categoryFilter;
         const brandMatch = !brandFilter || String(p.publicBrand || '') === brandFilter;
-        const qty = Math.max(0, Number(p.stockQuantity) || 0);
+        const qty = adminAvailableQuantity(p);
         const hasImage = productHasValidImage(p);
 
         let stockMatch = true;
@@ -621,6 +635,8 @@ window.filterAdminProducts = function(preservePage = false) {
     });
 
     if (!preservePage) window.currentPage = 1;
+    // Remember the list in its natural order: the sort control must be able to come back to it.
+    window.__adminFilteredBase = window.filteredProducts;
     renderProductsPage();
 };
 
@@ -685,6 +701,32 @@ window.adjustProductQuantity = async function(id, delta) {
     await updateQuantity(id, true);
 };
 
+// Reflect a saved stock value in its row without touching the rest of the table.
+function updateProductRowStock(id, qty) {
+    const row = document.querySelector(`#adminProductsTable tr.product-admin-row[data-product-id="${id}"]`);
+    if (!row) return;
+    const input = document.getElementById(`qty-${id}`);
+    if (input) input.value = qty;
+    const badge = row.querySelector('.stock-badge');
+    if (badge) {
+        const tone = qty <= 0 ? 'stock-badge--out' : (qty <= 3 ? 'stock-badge--low' : 'stock-badge--ok');
+        const label = qty <= 0 ? 'نفد المخزون' : (qty <= 3 ? 'منخفض' : 'متوفر');
+        badge.className = `stock-badge ${tone}`;
+        badge.textContent = `${label} · ${qty}`;
+    }
+    const minus = row.querySelector('.stock-stepper button');
+    if (minus) minus.disabled = qty <= 0;
+    const product = (window.adminProducts || []).find(p => String(p._id) === String(id));
+    if (product) {
+        const idx = (window.filteredProducts || []).findIndex(p => String(p._id) === String(id));
+        if (idx >= 0) window.filteredProducts[idx].stockQuantity = qty;
+        if (window.__adminFilteredBase) {
+            const b = window.__adminFilteredBase.find(p => String(p._id) === String(id));
+            if (b) b.stockQuantity = qty;
+        }
+    }
+}
+
 // ==========================================
 // Update Stock Quantity
 // ==========================================
@@ -705,7 +747,12 @@ window.updateQuantity = async function(id, quiet = false) {
             const product = (window.adminProducts || []).find(p => p._id === id);
             if (product) product.stockQuantity = newQty;
             updateProductInventoryKpis();
-            filterAdminProducts(true);
+            // Update the row in place instead of re-rendering the whole table: a full re-render
+            // re-sorted and re-drew every row under the cursor on each click, which read as the
+            // number jumping back. Only a stock filter needs the list re-evaluated.
+            const stockFilter = document.getElementById('adminStockFilter')?.value || '';
+            if (stockFilter) filterAdminProducts(true);
+            else updateProductRowStock(id, newQty);
             if (!quiet) showToast('✅ تم تحديث الكمية');
         } else {
             const data = await response.json().catch(() => ({}));
@@ -2271,8 +2318,44 @@ window.renderMediaCenter = function() {
     const grid = document.getElementById('mediaGrid'); if(!grid) return;
     const q=(document.getElementById('mediaSearchInput')?.value || '').trim().toLowerCase();
     const items=(window.mediaCenterData || []).filter(m => !q || String(m.productTitle||'').toLowerCase().includes(q) || String(m.category||'').toLowerCase().includes(q)).slice(0,300);
-    grid.innerHTML = items.length ? items.map(m => `<article class="glass-panel rounded-xl border border-outline-variant/30 overflow-hidden"><div class="aspect-square bg-white/95 p-2"><img src="${escapeHtml(adminSafeImageUrl(m.url))}" onerror="handleAdminImageError(this)" class="w-full h-full object-contain" loading="lazy"></div><div class="p-3"><p class="font-bold text-xs text-on-surface line-clamp-2" title="${escapeHtml(m.productTitle)}">${escapeHtml(m.productTitle)}</p><div class="flex flex-wrap items-center gap-1.5 mt-2"><span class="text-[9px] px-1.5 py-0.5 rounded ${m.isCloudinary?'bg-green-500/10 text-green-400':'bg-amber-500/10 text-amber-400'}">${m.isCloudinary?'Cloudinary':'خارجي/محلي'}</span><span class="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-primary">${escapeHtml(m.format || 'unknown')}</span><span class="text-[9px] px-1.5 py-0.5 rounded ${m.optimized?'bg-green-500/10 text-green-400':'bg-red-500/10 text-red-400'}">${m.optimized?'Optimized':'راجع الصيغة'}</span></div><p class="text-[10px] text-on-surface-variant mt-2">${escapeHtml(m.category || '')}</p></div></article>`).join('') : '<div class="col-span-full text-center text-on-surface-variant py-10">لا توجد صور مطابقة.</div>';
+    const tile = m => {
+        const id = m.productId ? String(m.productId) : '';
+        const isSettings = !id;
+        const isMain = m.kind === 'product-main';
+        const kind = isSettings
+            ? '<span class="media-tile__kind">إعدادات المتجر</span>'
+            : `<span class="media-tile__kind${isMain ? ' is-main' : ''}">${isMain ? 'الصورة الأساسية' : 'صورة في المعرض'}</span>`;
+        const attr = isSettings ? 'data-media-settings="1"' : `data-media-product="${escapeHtml(id)}"`;
+        return `<article class="media-tile glass-panel rounded-xl border border-outline-variant/30 overflow-hidden" role="button" tabindex="0" ${attr} aria-label="${isSettings ? 'فتح الإعدادات' : 'تعديل المنتج: ' + escapeHtml(m.productTitle || '')}">
+            ${kind}
+            <div class="aspect-square bg-white/95 p-2"><img src="${escapeHtml(adminSafeImageUrl(m.url))}" onerror="handleAdminImageError(this)" class="w-full h-full object-contain" loading="lazy"></div>
+            <div class="p-3"><p class="font-bold text-xs text-on-surface line-clamp-2" title="${escapeHtml(m.productTitle)}">${escapeHtml(m.productTitle)}</p><div class="flex flex-wrap items-center gap-1.5 mt-2"><span class="text-[9px] px-1.5 py-0.5 rounded ${m.isCloudinary?'bg-green-500/10 text-green-400':'bg-amber-500/10 text-amber-400'}">${m.isCloudinary?'Cloudinary':'خارجي/محلي'}</span><span class="text-[9px] px-1.5 py-0.5 rounded bg-primary/10 text-primary">${escapeHtml(m.format || 'unknown')}</span><span class="text-[9px] px-1.5 py-0.5 rounded ${m.optimized?'bg-green-500/10 text-green-400':'bg-red-500/10 text-red-400'}">${m.optimized?'Optimized':'راجع الصيغة'}</span></div><p class="text-[10px] text-on-surface-variant mt-2">${escapeHtml(m.category || '')}</p></div>
+            <span class="media-tile__overlay"><span class="material-symbols-outlined">${isSettings ? 'settings' : 'edit'}</span>${isSettings ? 'فتح الإعدادات' : 'تعديل المنتج'}</span>
+        </article>`;
+    };
+    grid.innerHTML = items.length ? items.map(tile).join('') : '<div class="col-span-full text-center text-on-surface-variant py-10">لا توجد صور مطابقة.</div>';
+    bindMediaTiles();
 };
+
+// Every tile is an entry point: a product image opens that product for editing, a store image
+// opens the settings that own it.
+function bindMediaTiles() {
+    const grid = document.getElementById('mediaGrid');
+    if (!grid || grid.dataset.tilesBound) return;
+    grid.dataset.tilesBound = '1';
+    const open = el => {
+        if (!el) return;
+        const productId = el.getAttribute('data-media-product');
+        if (productId) { window.openEditModal?.(productId); return; }
+        if (el.hasAttribute('data-media-settings')) window.switchTab?.('settings');
+    };
+    grid.addEventListener('click', e => open(e.target.closest('[data-media-product],[data-media-settings]')));
+    grid.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const el = e.target.closest('[data-media-product],[data-media-settings]');
+        if (el) { e.preventDefault(); open(el); }
+    });
+}
 
 window.saveSocialSettings = async function() {
     const payload = new URLSearchParams();
@@ -3902,11 +3985,24 @@ document.addEventListener('keydown', (event) => {
   function openShippingEditor(order){document.getElementById('v101ShippingModal')?.remove();const m=document.createElement('div');m.id='v101ShippingModal';m.className='v101-modal';m.innerHTML=`<div class="v101-modal-backdrop"></div><section class="v101-modal-card v101-shipping-editor"><header><div><small>الطلب ${esc(order.orderNumber)}</small><h2>بيانات شركة الشحن</h2><p>سيشاهد العميل هذه البيانات عند تتبع الطلب.</p></div><button class="v101-modal-close">×</button></header><div class="v101-form-grid"><label><span>شركة الشحن</span><input id="v101Carrier" value="${esc(order.shippingCarrier||'')}" placeholder="مثال: Bosta / Mylerz"></label><label><span>رقم البوليصة / التتبع</span><input id="v101TrackingNo" dir="ltr" value="${esc(order.trackingNumber||'')}"></label><label class="wide"><span>رابط التتبع الخارجي (اختياري)</span><input id="v101TrackingUrl" dir="ltr" value="${esc(order.trackingUrl||'')}" placeholder="https://..."></label><label><span>موعد التسليم المتوقع</span><input id="v101Eta" type="date" value="${order.estimatedDeliveryAt?new Date(order.estimatedDeliveryAt).toISOString().slice(0,10):''}"></label></div><footer><button class="secondary v101-modal-close2">إلغاء</button><button class="primary" id="v101SaveShipping">حفظ بيانات الشحن</button></footer></section>`;document.body.appendChild(m);const close=()=>m.remove();m.querySelector('.v101-modal-backdrop').onclick=close;m.querySelector('.v101-modal-close').onclick=close;m.querySelector('.v101-modal-close2').onclick=close;m.querySelector('#v101SaveShipping').onclick=async()=>{const btn=m.querySelector('#v101SaveShipping');btn.disabled=true;try{const d=await api(`/api/admin/orders/${order._id}/shipping`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({shippingCarrier:m.querySelector('#v101Carrier').value,trackingNumber:m.querySelector('#v101TrackingNo').value,trackingUrl:m.querySelector('#v101TrackingUrl').value,estimatedDeliveryAt:m.querySelector('#v101Eta').value||null})});Object.assign(order,d.order||{});showToast('✅ تم حفظ بيانات الشحن');close();window.openOrderDetails(order._id);}catch(e){alert(e.message);}finally{btn.disabled=false;}};}
 
   const selectedProducts=new Set();
-  function injectBulkToolbar(){const table=document.getElementById('adminProductsTable');if(!table||document.getElementById('v101BulkToolbar'))return;const container=table.closest('.glass-panel')||table.parentElement;const bar=document.createElement('div');bar.id='v101BulkToolbar';bar.className='v101-bulk-toolbar';bar.innerHTML=`<div><span class="material-symbols-outlined">select_check_box</span><strong><b id="v101SelectedCount">0</b> محدد</strong></div><select id="v101BulkAction"><option value="">اختر إجراءً جماعياً</option><option value="hide">إخفاء المنتجات</option><option value="show">إظهار المنتجات</option><option value="featured">تمييز المنتجات</option><option value="unfeatured">إلغاء التمييز</option><option value="category">نقل إلى قسم</option><option value="price_percent">تعديل السعر بنسبة %</option></select><input id="v101BulkValue" class="hidden" placeholder="القيمة"><button id="v101BulkApply">تنفيذ</button><button id="v101BulkClear" class="secondary">إلغاء التحديد</button>`;container.insertBefore(bar,container.firstChild);bar.querySelector('#v101BulkAction').onchange=e=>{const inp=bar.querySelector('#v101BulkValue');inp.classList.toggle('hidden',!['category','price_percent'].includes(e.target.value));inp.placeholder=e.target.value==='category'?'اسم القسم':'النسبة مثال 10 أو -5';};bar.querySelector('#v101BulkClear').onclick=()=>{selectedProducts.clear();syncBulkSelection();decorateProductRows();};bar.querySelector('#v101BulkApply').onclick=applyBulkAction;
+  function injectBulkToolbar(){const table=document.getElementById('adminProductsTable');if(!table||document.getElementById('v101BulkToolbar'))return;const container=table.closest('.glass-panel')||table.parentElement;const bar=document.createElement('div');bar.id='v101BulkToolbar';bar.className='v101-bulk-toolbar';bar.innerHTML=`<div><span class="material-symbols-outlined">select_check_box</span><strong><b id="v101SelectedCount">0</b> محدد</strong></div><select id="v101BulkAction"><option value="">اختر إجراءً جماعياً</option><option value="hide">إخفاء المنتجات</option><option value="show">إظهار المنتجات</option><option value="featured">تمييز المنتجات</option><option value="unfeatured">إلغاء التمييز</option><option value="category">نقل إلى قسم</option><option value="price_percent">تعديل السعر بنسبة %</option></select><input id="v101BulkValue" class="hidden" placeholder="القيمة"><button id="v101BulkApply">تنفيذ</button><button id="v101BulkClear" class="secondary">إلغاء التحديد</button>`;container.insertBefore(bar,container.firstChild);bar.querySelector('#v101BulkAction').onchange=e=>{const inp=bar.querySelector('#v101BulkValue');inp.classList.toggle('hidden',!['category','price_percent'].includes(e.target.value));inp.placeholder=e.target.value==='category'?'اسم القسم':'النسبة مثال 10 أو -5';syncBulkSelection();};bar.querySelector('#v101BulkClear').onclick=()=>{selectedProducts.clear();syncBulkSelection();decorateProductRows();};bar.querySelector('#v101BulkApply').onclick=applyBulkAction;
     new MutationObserver(()=>decorateProductRows()).observe(table,{childList:true});decorateProductRows();
   }
   function decorateProductRows(){const table=document.getElementById('adminProductsTable');if(!table)return;const products=window.filteredProducts||[],start=((window.currentPage||1)-1)*(window.ITEMS_PER_PAGE||20);[...table.querySelectorAll('tr.product-admin-row')].forEach((row,i)=>{const p=products[start+i];if(!p)return;row.dataset.productId=p._id;let cb=row.querySelector('.v101-product-check');if(!cb){cb=document.createElement('input');cb.type='checkbox';cb.className='v101-product-check';const cell=row.querySelector('.product-admin-cell');cell?.prepend(cb);cb.onclick=e=>e.stopPropagation();cb.onchange=()=>{cb.checked?selectedProducts.add(p._id):selectedProducts.delete(p._id);syncBulkSelection();};}cb.checked=selectedProducts.has(p._id);});syncBulkSelection();}
-  function syncBulkSelection(){const e=document.getElementById('v101SelectedCount');if(e)e.textContent=selectedProducts.size;}
+  function syncBulkSelection(){
+    const e=document.getElementById('v101SelectedCount');if(e)e.textContent=selectedProducts.size;
+    // A bulk action needs a selection: keep the action, its value field, «تنفيذ» and
+    // «إلغاء التحديد» disabled while nothing is selected instead of letting them look live.
+    const n=selectedProducts.size;
+    const act=document.getElementById('v101BulkAction');
+    const val=document.getElementById('v101BulkValue');
+    const apply=document.getElementById('v101BulkApply');
+    const clear=document.getElementById('v101BulkClear');
+    if(act)act.disabled=!n;
+    if(val)val.disabled=!n;
+    if(clear)clear.disabled=!n;
+    if(apply)apply.disabled=!n||!act||!act.value;
+  }
   async function applyBulkAction(){const action=document.getElementById('v101BulkAction')?.value||'',value=document.getElementById('v101BulkValue')?.value||'';if(!action)return alert('اختر الإجراء أولاً');if(!selectedProducts.size)return alert('حدد منتجاً واحداً على الأقل');if(!confirm(`تنفيذ الإجراء على ${selectedProducts.size} منتج؟`))return;try{await api('/api/admin/products/bulk-action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:[...selectedProducts],action,value,category:action==='category'?value:undefined})});showToast('✅ تم تنفيذ التعديل الجماعي');selectedProducts.clear();await window.loadAdminProducts?.(true);}catch(e){alert(e.message);}}
 
   function improveAnalyticsReadability(){const panel=document.getElementById('panel-analytics');if(!panel)return;panel.classList.add('v101-readable-panel');const visitors=document.getElementById('analytics-visitors-table')?.closest('.glass-panel');if(visitors&&!visitors.classList.contains('v105-analytics-card'))visitors.classList.add('v101-visitors-card');document.querySelectorAll('#panel-orders table,#panel-returns table,#panel-logs table').forEach(t=>t.classList.add('v101-readable-table'));}
@@ -3967,9 +4063,9 @@ document.addEventListener('keydown', (event) => {
   }
 
   function sortArray(arr){
-    if(!Array.isArray(arr)||productSort==='default') return arr;
+    if(!Array.isArray(arr)||productSort==='default') return arr.slice();
     const coll=new Intl.Collator('ar',{numeric:true,sensitivity:'base'});
-    return arr.sort((a,b)=>{
+    return arr.slice().sort((a,b)=>{
       if(productSort==='name_asc') return coll.compare(a.title||'',b.title||'');
       if(productSort==='name_desc') return coll.compare(b.title||'',a.title||'');
       if(productSort==='price_asc') return Number(a.price||0)-Number(b.price||0);
@@ -3981,8 +4077,13 @@ document.addEventListener('keydown', (event) => {
   }
 
   function applyProductSort(render=false){
-    if(!Array.isArray(window.filteredProducts)) return;
-    sortArray(window.filteredProducts);
+    // Always re-derive from the list in its natural order. Sorting the live array in place lost
+    // the original order, so choosing «الترتيب الحالي» left the last sort applied instead of
+    // putting the products back the way they were.
+    const base = Array.isArray(window.__adminFilteredBase) ? window.__adminFilteredBase
+      : (Array.isArray(window.filteredProducts) ? window.filteredProducts.slice() : null);
+    if(!base) return;
+    window.filteredProducts = sortArray(base);
     if(render && typeof window.renderProductsPage==='function') window.renderProductsPage();
   }
 
