@@ -3804,7 +3804,7 @@ document.addEventListener('keydown', (event) => {
     ['sales','المبيعات والطلبات',['orders','maintenance','returns','recovery']],
     ['customers','العملاء والتقييمات',['customers','reviews']],
     ['catalog','الكتالوج والمخزون',['products','missing-images','media']],
-    ['marketing','التسويق والتحليلات',['growth','intelligence','analytics']],
+    ['marketing','التسويق والتحليلات',['growth','offers','intelligence','analytics']],
     ['content','البرامج والصفحات',['programs','maintenance-catalog']],
     ['system','الإعدادات والنظام',['settings','users','system','backup','logs','api']]
   ];
@@ -3813,7 +3813,7 @@ document.addEventListener('keydown', (event) => {
     returns:['assignment_return','الاستبدال والاسترجاع'], recovery:['shopping_cart_checkout','السلات غير المكتملة'],
     customers:['contacts','العملاء'], reviews:['reviews','تقييمات العملاء'],
     products:['inventory_2','المنتجات والمخزون'], 'missing-images':['add_photo_alternate','منتجات بدون صور'], media:['photo_library','الصور والوسائط'],
-    growth:['campaign','العروض والحملات'], intelligence:['query_stats','مؤشرات المبيعات'], analytics:['analytics','الزوار والتقارير'],
+    growth:['campaign','العروض والحملات'], offers:['local_offer','العروض والخصومات'], intelligence:['query_stats','مؤشرات المبيعات'], analytics:['analytics','الزوار والتقارير'],
     programs:['apps','البرامج والمواقع'], 'maintenance-catalog':['design_services','صفحة الصيانة (المحتوى)'],
     settings:['settings','إعدادات المتجر'], users:['group','المستخدمون والصلاحيات'], system:['health_and_safety','الأمان وحالة النظام'],
     backup:['backup','النسخ الاحتياطي'], logs:['history','سجل النشاطات'], api:['hub','ربط POS والـ API']
