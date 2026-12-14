@@ -21,7 +21,7 @@
     
     <script src="/vendor/papaparse/papaparse.min.js" defer></script>
 
-    <link rel="stylesheet" href="/vendor/fontawesome/css/all.min.css" media="print" onload="this.media='all'">
+    <link rel="stylesheet" href="/vendor/fontawesome/css/subset.min.css?v=2.9.19" media="print" onload="this.media='all'">
     <!-- Load Non-Essential Icons Asynchronously -->
     <!-- Fonts are self-hosted in /fonts/fonts.css (blocking, so no FOUT) -->
     <link rel="preload" href="/fonts/Cairo/Cairo-arabic.woff2" as="font" type="font/woff2" crossorigin>
@@ -1266,7 +1266,7 @@
                                 <span>فترة الضمان</span>
                                 <input type="text" id="editPWarranty" placeholder="مثال: سنة واحدة">
                             </label>
-                            <label class="product-edit-field"><span>شارة مخصصة</span><input type="text" id="editPCustomBadge" maxlength="40" placeholder="مثال: اختيارنا / حصري"></label>
+                            <label class="product-edit-field product-edit-field--wide"><span>شارة مخصصة</span><input type="text" id="editPCustomBadge" maxlength="40" placeholder="مثال: اختيارنا / حصري"></label>
                             <label class="product-edit-field product-edit-field--wide"><span>وسوم البحث</span><input type="text" id="editPTags" placeholder="gaming, wireless, usb"></label>
                             <label class="product-edit-check product-edit-field--wide"><input type="checkbox" id="editPIsFeatured"><span><strong>منتج مميز</strong><small>يعطي أولوية في الواجهة الرئيسية والكتالوج.</small></span></label>
                             <label class="product-edit-field"><span>أولوية الظهور (0–100)</span><input type="number" id="editPMerchPriority" min="0" max="100" step="1" value="0"></label>
@@ -1447,5 +1447,6 @@
     <script src="programs-admin.js" defer></script>
     <script src="occasions-themes.js?v=296" defer></script>
     <script src="occasions-admin.js?v=296" defer></script>
+    <script src="/icons-guard.min.js" defer></script>
 </body>
 </html>

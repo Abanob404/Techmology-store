@@ -14,9 +14,13 @@
 
 /* Icon font. font-display:block hides the ligature text while the font loads,
    instead of flashing words like "shopping_cart" on screen. */
-@font-face{font-family:'Material Symbols Outlined';font-style:normal;font-weight:100 700;
-  font-display:block;
-  src:url(/fonts/MaterialSymbols/MaterialSymbolsOutlined.woff2) format('woff2')}
+@font-face{font-family:'Material Symbols Outlined';font-style:normal;font-weight:400;font-display:block;src:url(/fonts/MaterialSymbols/MaterialSymbolsOutlined.woff2) format('woff2')}
+
+
+
+
+
+
 
 .material-symbols-outlined{
   font-family:'Material Symbols Outlined';
@@ -26,3 +30,5 @@
   -webkit-font-feature-settings:'liga';font-feature-settings:'liga';
   -webkit-font-smoothing:antialiased;
 }
+@font-face{font-family:'Material Symbols Filled';font-style:normal;font-weight:400;font-display:block;src:url(/fonts/MaterialSymbols/MaterialSymbolsOutlined-filled.woff2) format('woff2')}
+.material-symbols-outlined.is-filled{font-family:'Material Symbols Filled'}

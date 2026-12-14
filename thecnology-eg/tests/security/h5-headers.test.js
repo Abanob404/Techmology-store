@@ -23,7 +23,7 @@ test('H5: vercel.json attaches the security headers to every path (route + heade
 test('H5: every inline <script> in the HTML pages is covered by a hash in the CSP policy', () => {
   const csp = vercel.routes[0].headers['Content-Security-Policy-Report-Only'];
   for (const f of ['index.html', 'admin.html', 'products_page.html', 'services.html', 'maintenance.html', 'programs.html', 'program.html']) {
-    const html = fs.readFileSync(path.join(root, f), 'utf8');
+    const html = fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n?/g, '\n');
     for (const m of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) {
       const h = 'sha256-' + crypto.createHash('sha256').update(m[1], 'utf8').digest('base64');
       assert.ok(csp.includes(h), `${f}: inline script changed, update the hash in vercel.json (${h})`);

@@ -489,9 +489,33 @@ function getOptimizedImageUrl(url, width = 400, height = 400) {
         if (/\/image\/upload\/(?:w_|h_|c_|q_|f_)/.test(safeUrl)) return safeUrl;
         const w=Math.max(40,Math.min(1600,Math.round(Number(width)||400)));
         const h=Math.max(40,Math.min(1600,Math.round(Number(height)||400)));
-        return safeUrl.replace('/image/upload/', `/image/upload/w_${w},h_${h},c_fit,q_auto:good,f_auto/`);
+        // v2.9.19: f_auto makes Cloudinary answer Cache-Control: private, which reads as a
+        // short cache lifetime to Lighthouse and stops shared caching at the edge. Pin the
+        // format instead (same bytes, same webp) so the response stays public + immutable.
+        const fmt = /\.(gif|svg)(\?|$)/i.test(safeUrl) ? '' : ',f_webp';
+        return safeUrl.replace('/image/upload/', `/image/upload/w_${w},h_${h},c_fit,q_auto:good${fmt}/`);
     }
     return safeUrl;
+}
+
+/* v2.9.19: the hero banner is the largest paint on the page. Uploads land in Cloudinary at
+   full resolution (one of them is 3372px wide for a 511px box), so ask for the width it
+   actually renders at and let the browser pick from a srcset. */
+function setResponsiveHero(img, url) {
+    if (!img) return;
+    const safeUrl = getSafeImageUrl(url);
+    if (!/^https:\/\/res\.cloudinary\.com\//i.test(safeUrl) || !safeUrl.includes('/image/upload/')) {
+        img.removeAttribute('srcset');
+        img.removeAttribute('sizes');
+        img.src = safeUrl;
+        return;
+    }
+    if (/\/image\/upload\/(?:w_|h_|c_|q_|f_)/.test(safeUrl)) { img.src = safeUrl; return; }
+    const widths = [400, 600, 800, 1200];
+    const at = w => safeUrl.replace('/image/upload/', `/image/upload/q_auto:good,f_webp,w_${w}/`);
+    img.srcset = widths.map(w => `${at(w)} ${w}w`).join(', ');
+    img.sizes = '(max-width: 767px) 82vw, 38vw';
+    img.src = at(600);
 }
 
 window.handleProductImageError = function(img) {
@@ -600,7 +624,13 @@ function applySeasonalEffect(settings = {}) {
     }
 }
 function applyStoreGrowthSettings(settings={}) {
-    applyPromoBanner(settings); applySeasonalEffect(settings);
+    // v2.9.18: the promo banner takes layout space, so it stays here and its height is settled before
+    // the first paint. The seasonal layer is absolutely positioned decoration with no layout effect,
+    // so it waits for an idle slot instead of competing with the catalogue for the main thread.
+    applyPromoBanner(settings);
+    const deferredSeasonal = () => { try { applySeasonalEffect(settings); } catch (e) { console.warn('seasonal', e); } };
+    if (window.requestIdleCallback) requestIdleCallback(deferredSeasonal, { timeout: 2500 });
+    else setTimeout(deferredSeasonal, 1200);
     document.body.classList.toggle('wishlist-disabled', settings.enableWishlist === false);
     document.body.classList.toggle('compare-disabled', settings.enableCompare === false);
     const wishBtn=document.getElementById('wishlistFilterBtn'); if(wishBtn) wishBtn.hidden=settings.enableWishlist===false;
@@ -2312,12 +2342,10 @@ async function loadStoreBranding() {
 
         // تطبيق صورة البانر
         if (settings.lightHeroImage && settings.lightHeroImage !== 'main-banner.webp') {
-            const lightBannerImg = document.getElementById('light-banner');
-            if (lightBannerImg) lightBannerImg.src = settings.lightHeroImage;
+            setResponsiveHero(document.getElementById('light-banner'), settings.lightHeroImage);
         }
         if (settings.darkHeroImage && settings.darkHeroImage !== 'main-banner.webp') {
-            const darkBannerImg = document.getElementById('dark-banner');
-            if (darkBannerImg) darkBannerImg.src = settings.darkHeroImage;
+            setResponsiveHero(document.getElementById('dark-banner'), settings.darkHeroImage);
         }
     } catch (err) {
         // في حالة الخطأ — الموقع يستخدم logo.webp الافتراضي
@@ -2424,14 +2452,33 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
 
-    const mobileMenuBtn = document.getElementById('mobileMenuBtn');
-    const mobileMenu = document.getElementById('mobileMenu');
-    if (mobileMenuBtn && mobileMenu) {
-        mobileMenuBtn.addEventListener('click', () => {
-            mobileMenu.classList.toggle('hidden');
-            mobileMenu.classList.toggle('flex');
-        });
-    }
+// v2.9.17: the menu toggle is delegated on the document instead of bound to one element, so it
+// keeps working if the header is ever re-rendered, and so a second copy of the button cannot
+// swallow the tap. It also closes on Escape and on a tap outside the menu.
+(function bindMobileMenu() {
+    if (window.__mobileMenuBound) return;
+    window.__mobileMenuBound = true;
+    const setOpen = open => {
+        const menu = document.getElementById('mobileMenu');
+        const btn = document.getElementById('mobileMenuBtn');
+        if (!menu) return;
+        menu.classList.toggle('hidden', !open);
+        menu.classList.toggle('flex', open);
+        if (btn) btn.setAttribute('aria-expanded', String(open));
+    };
+    document.addEventListener('click', event => {
+        const target = event.target;
+        const btn = target && target.closest ? target.closest('#mobileMenuBtn') : null;
+        if (btn) {
+            const menu = document.getElementById('mobileMenu');
+            if (menu) setOpen(menu.classList.contains('hidden'));
+            return;
+        }
+        const menu = document.getElementById('mobileMenu');
+        if (menu && !menu.classList.contains('hidden') && !menu.contains(target)) setOpen(false);
+    });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape') setOpen(false); });
+})();
 });
 
 // Update countdown timers dynamically

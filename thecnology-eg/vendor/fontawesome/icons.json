@@ -1,0 +1,17 @@
+{
+"generated_by": "tools/build-icons.py",
+"icons": {
+"fa-arrow-left": 61536,
+"fa-bolt": 61671,
+"fa-facebook-f": 62366,
+"fa-gamepad": 61723,
+"fa-laptop": 61705,
+"fa-location-dot": 62405,
+"fa-microchip": 62171,
+"fa-network-wired": 63231,
+"fa-screwdriver-wrench": 63449,
+"fa-tv": 62060,
+"fa-video": 61501,
+"fa-whatsapp": 62002
+}
+}

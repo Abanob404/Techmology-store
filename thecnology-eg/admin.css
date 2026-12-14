@@ -312,3 +312,289 @@ html.dark select option:checked{background-color:#1a8fd6;color:#ffffff}
 .media-tile__overlay{position:absolute;inset:0;z-index:3;display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;font-weight:900;color:#fff;background:rgb(8 20 34/.62);opacity:0;transition:opacity .16s ease;pointer-events:none}
 .media-tile:hover .media-tile__overlay,.media-tile:focus-visible .media-tile__overlay{opacity:1}
 .media-tile__overlay .material-symbols-outlined{font-size:18px}
+
+/* =====================================================================================
+   v2.9.18 — admin comfort pass: the inventory list and the edit-product modal.
+   Both screens are used with a mouse on a wide screen and with a thumb on a phone, in the
+   light and the dark theme. Rules below are scoped to #panel-products and #editProductModal
+   so nothing else in the admin moves.
+   ===================================================================================== */
+
+/* ---- 1. Inventory: filters become one calm row ------------------------------------- */
+#panel-products .products-toolbar{padding:14px 16px 16px!important}
+#panel-products .products-toolbar__heading{gap:12px}
+#panel-products .products-toolbar__heading h3{font-size:19px!important;line-height:1.25}
+#panel-products .products-toolbar__heading p{font-size:11.5px!important;margin-top:2px!important}
+#panel-products .products-filter-grid{
+  display:grid!important;
+  grid-template-columns:minmax(300px,2.6fr) repeat(3,minmax(150px,1fr)) auto!important;
+  gap:10px!important;
+  align-items:center!important;
+  margin-top:14px!important
+}
+#panel-products .products-search-box{grid-column:auto!important}
+#panel-products .products-search-box input,
+#panel-products .admin-filter-control,
+#panel-products .products-filter-grid .admin-action-btn{
+  min-height:44px!important;height:44px!important;border-radius:12px!important;font-size:13px!important
+}
+#panel-products .products-search-box input{padding-inline:38px 12px!important}
+#panel-products .products-search-box>span{font-size:19px}
+#panel-products .products-filter-grid .admin-action-btn{padding:0 14px!important;white-space:nowrap}
+
+/* ---- 2. Inventory: bulk bar is one line and only lights up with a selection -------- */
+#panel-products .v101-bulk-toolbar{
+  display:flex!important;align-items:center!important;gap:10px!important;
+  padding:8px 14px!important;min-height:52px!important;border-radius:14px!important;margin:12px 0 0!important
+}
+#panel-products .v101-bulk-toolbar>div:first-child{font-size:12px!important;white-space:nowrap}
+#panel-products .v101-bulk-toolbar select,
+#panel-products .v101-bulk-toolbar input{min-height:36px!important;height:36px!important;border-radius:10px!important;font-size:12.5px!important}
+#panel-products .v101-bulk-toolbar button{min-height:36px!important;height:36px!important;padding:0 14px!important;border-radius:10px!important;font-size:12.5px!important;font-weight:800}
+
+/* ---- 3. Inventory: the table meta row keeps the count, the hint and the sort in line */
+#panel-products .products-table-meta{
+  display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;
+  align-items:center!important;justify-content:flex-start!important;gap:12px!important;
+  min-height:54px!important;padding:8px 16px!important;font-size:11.5px!important
+}
+#panel-products .products-table-meta>span:first-child{order:1;flex:0 0 auto;font-size:12.5px!important}
+#panel-products .products-table-meta>span:not(:first-child){order:2;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#v102ProductSortWrap{order:3;margin-inline-start:auto!important;flex:0 0 auto}
+#v102ProductSortWrap label{font-size:11px!important}
+#v102ProductSort{min-width:170px!important;height:38px!important;min-height:38px!important;font-size:12.5px!important;border-radius:10px!important}
+
+/* ---- 4. Inventory: a denser table that fits 1440 without sideways scrolling -------- */
+#panel-products .products-admin-table{min-width:0!important;width:100%!important;table-layout:fixed!important}
+#panel-products .products-admin-table th{
+  font-size:11.5px!important;font-weight:800!important;padding:9px 10px!important;
+  letter-spacing:.2px;white-space:nowrap;color:rgb(var(--color-on-surface-variant))!important
+}
+#panel-products .products-admin-table td{padding:8px 10px!important;height:auto!important;font-size:12.5px!important;vertical-align:middle!important}
+#panel-products .products-admin-table th:nth-child(1){width:33%}
+#panel-products .products-admin-table th:nth-child(2){width:15%}
+#panel-products .products-admin-table th:nth-child(3){width:12%}
+#panel-products .products-admin-table th:nth-child(4){width:11%}
+#panel-products .products-admin-table th:nth-child(5){width:13%}
+#panel-products .products-admin-table th:nth-child(6){width:9%}
+#panel-products .products-admin-table th:nth-child(7){width:7%}
+#panel-products .product-admin-row{height:62px}
+#panel-products .product-admin-cell{gap:9px!important;min-width:0}
+#panel-products .product-admin-thumb-wrap{width:42px!important;height:42px!important;flex:0 0 42px!important;border-radius:9px!important;overflow:hidden}
+#panel-products .product-admin-thumb{width:42px!important;height:42px!important;object-fit:cover!important}
+#panel-products .product-admin-title{
+  font-size:12.5px!important;font-weight:800!important;line-height:1.35;text-align:start;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal!important
+}
+#panel-products .product-admin-subline{margin-top:2px!important;gap:4px!important}
+#panel-products .mini-pill{font-size:9.5px!important;padding:1px 6px!important}
+#panel-products .product-admin-code span{font-size:11.5px!important;font-family:ui-monospace,monospace;letter-spacing:.2px}
+#panel-products .product-admin-code small{font-size:10px!important;opacity:.85}
+#panel-products .product-category-pill{font-size:11px!important;padding:3px 9px!important;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#panel-products .product-price-cell{font-size:13px!important;font-weight:900;white-space:nowrap}
+#panel-products .product-price-cell small{font-size:9.5px!important;opacity:.8}
+#panel-products .stock-stepper{height:38px!important;gap:2px}
+#panel-products .stock-stepper button{width:32px!important;height:34px!important;min-height:34px!important;border-radius:8px!important}
+#panel-products .stock-stepper button .material-symbols-outlined{font-size:17px!important}
+#panel-products .stock-stepper input{width:48px!important;height:34px!important;min-height:34px!important;font-size:12.5px!important;padding:2px!important}
+#panel-products .status-stack{gap:3px!important;align-items:center}
+#panel-products .stock-badge{font-size:10px!important;padding:2px 8px!important;white-space:nowrap}
+#panel-products .status-pill{font-size:9.5px!important;padding:1px 7px!important}
+#panel-products .product-row-actions{gap:5px!important;justify-content:center}
+#panel-products .row-action{width:32px!important;height:32px!important;min-height:32px!important;border-radius:9px!important}
+#panel-products .row-action .material-symbols-outlined{font-size:17px!important}
+#panel-products .v101-product-check{width:16px!important;height:16px!important;margin-inline-end:2px}
+#panel-products .products-pagination{min-height:52px!important;padding:8px 14px!important}
+
+/* Below 1100px the filter row drops to two lines instead of squeezing five controls. */
+@media (max-width:1100px){
+  #panel-products .products-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  #panel-products .products-search-box{grid-column:1/-1!important}
+}
+/* Phones: keep the four columns that matter and drop the rest instead of scrolling sideways. */
+@media (max-width:767px){
+  #panel-products .products-filter-grid{grid-template-columns:1fr!important;gap:8px!important}
+  #panel-products .products-toolbar__actions{flex-wrap:wrap;gap:6px}
+  #panel-products .products-table-meta{flex-wrap:wrap!important;gap:8px!important}
+  #panel-products .products-table-meta>span:not(:first-child){display:none}
+  #v102ProductSortWrap{order:2;margin-inline-start:auto!important}
+  #v102ProductSort{min-width:150px!important}
+  #panel-products .products-admin-table{table-layout:auto!important}
+  #panel-products .products-admin-table th:nth-child(2),
+  #panel-products .products-admin-table td:nth-child(2),
+  #panel-products .products-admin-table th:nth-child(3),
+  #panel-products .products-admin-table td:nth-child(3),
+  #panel-products .products-admin-table th:nth-child(6),
+  #panel-products .products-admin-table td:nth-child(6){display:none!important}
+  #panel-products .products-admin-table th:nth-child(1){width:46%}
+  #panel-products .products-admin-table th:nth-child(4){width:20%}
+  #panel-products .products-admin-table th:nth-child(5){width:20%}
+  #panel-products .products-admin-table th:nth-child(7){width:14%}
+  #panel-products .products-admin-table th{padding:8px 6px!important;font-size:10.5px!important}
+  #panel-products .products-admin-table td{padding:8px 6px!important}
+  #panel-products .product-admin-thumb-wrap{width:34px!important;height:34px!important;flex-basis:34px!important}
+  #panel-products .product-admin-thumb{width:34px!important;height:34px!important}
+  #panel-products .product-admin-title{font-size:11.5px!important}
+  #panel-products .stock-stepper button{width:28px!important}
+  #panel-products .stock-stepper input{width:40px!important}
+  #panel-products .product-row-actions{gap:3px!important}
+  #panel-products .row-action{width:28px!important;height:28px!important}
+}
+
+/* ---- 5. Edit modal: header and footer stay put, only the middle scrolls ----------- */
+#editProductModal .product-edit-modal-shell{width:min(920px,96vw)!important;max-height:92dvh!important}
+#editProductModal .product-edit-modal-header{
+  padding:14px 18px!important;gap:12px!important;flex:0 0 auto;
+  border-bottom:1px solid rgb(var(--color-outline-variant) / .3)
+}
+#editProductModal .product-edit-modal-heading h3{font-size:19px!important;line-height:1.2}
+#editProductModal .product-edit-modal-heading p{font-size:11.5px!important;margin-top:2px!important}
+#editProductModal .product-edit-form{display:flex;flex-direction:column;min-height:0;flex:1}
+#editProductModal .product-edit-scroll{padding:14px 16px 18px!important;gap:12px!important}
+#editProductModal .product-edit-section{padding:14px 16px!important;border-radius:14px!important}
+#editProductModal .product-edit-section-title{margin-bottom:12px!important;gap:9px!important}
+#editProductModal .product-edit-section-title strong{font-size:13.5px!important;font-weight:900}
+#editProductModal .product-edit-section-title small{font-size:11px!important;line-height:1.5;color:rgb(var(--color-on-surface-variant))!important;opacity:1}
+#editProductModal .product-edit-grid{gap:12px 14px!important}
+#editProductModal .product-edit-field{gap:5px!important}
+#editProductModal .product-edit-field>span{
+  font-size:11.5px!important;font-weight:800!important;
+  color:rgb(var(--color-on-surface))!important;opacity:.92
+}
+#editProductModal .product-edit-field>small{font-size:10.5px!important;line-height:1.5;color:rgb(var(--color-on-surface-variant))!important;opacity:1}
+#editProductModal .product-edit-field input,
+#editProductModal .product-edit-field select{min-height:44px!important;font-size:13px!important;padding:10px 12px!important}
+#editProductModal .product-edit-field textarea{font-size:13px!important;line-height:1.7!important;min-height:104px!important}
+#editProductModal .product-edit-field input::placeholder,
+#editProductModal .product-edit-field textarea::placeholder{opacity:.85}
+#editProductModal .product-edit-upload-zone{padding:18px 14px!important;border-radius:14px!important}
+#editProductModal .product-edit-upload-zone strong{font-size:13px!important}
+#editProductModal .product-edit-upload-zone small{font-size:10.5px!important;line-height:1.6}
+#editProductModal .product-edit-images-label span{font-size:12px!important;font-weight:800}
+#editProductModal .product-edit-images-label small{font-size:10.5px!important}
+#editProductModal .product-edit-footer,
+#editProductModal .product-edit-form>div:last-child{
+  flex:0 0 auto;display:flex;gap:10px;justify-content:flex-start;align-items:center;
+  padding:12px 18px!important;border-top:1px solid rgb(var(--color-outline-variant) / .3);
+  background:rgb(var(--color-surface))!important
+}
+#editProductModal .product-edit-footer button,
+#editProductModal .product-edit-form>div:last-child button{min-height:44px!important;padding:0 20px!important;border-radius:12px!important;font-size:13px!important;font-weight:800}
+@media (max-width:640px){
+  #editProductModal .product-edit-modal-shell{max-height:96dvh!important;border-radius:14px!important}
+  #editProductModal .product-edit-modal-header{padding:12px 14px!important}
+  #editProductModal .product-edit-scroll{padding:10px 10px 14px!important;gap:10px!important}
+  #editProductModal .product-edit-section{padding:12px!important}
+  #editProductModal .product-edit-grid--2,#editProductModal .product-edit-grid--3{grid-template-columns:1fr!important}
+  #editProductModal .product-edit-footer,
+  #editProductModal .product-edit-form>div:last-child{padding:10px 12px!important}
+  #editProductModal .product-edit-footer button,
+  #editProductModal .product-edit-form>div:last-child button{flex:1 1 0;min-height:46px!important}
+}
+
+/* ---- v2.9.18 shell: readable group labels, tighter scannable nav -------------------- */
+.sidebar-nav{padding:10px 12px 18px!important;gap:2px!important}
+.v10-nav-group-title{
+  padding:12px 10px 5px!important;margin-top:2px;
+  border-top:1px solid rgb(var(--color-outline-variant) / .28);
+  font-size:11px!important;font-weight:900!important;letter-spacing:0!important;
+  color:rgb(var(--color-on-surface-variant))
+}
+.v10-nav-group-title:first-child{border-top:0;margin-top:0;padding-top:4px!important}
+#adminSidebar .admin-tab,
+#adminSidebar .v10-nav-item{
+  padding:9px 12px!important;border-radius:10px!important;min-height:40px!important;
+  font-size:12.5px!important;font-weight:700!important;gap:10px!important
+}
+#adminSidebar .v10-nav-item .material-symbols-outlined{font-size:19px!important}
+#adminSidebar .v10-nav-item.active{box-shadow:0 6px 18px rgb(var(--color-primary) / .18)}
+#adminSidebar .v10-nav-item b{
+  font-size:10px!important;padding:1px 6px!important;border-radius:999px;
+  background:rgb(var(--color-primary) / .16);color:rgb(var(--color-primary))
+}
+
+/* placeholder text measured 4.11:1 (light) and 3.72:1 (dark) on the modal inputs; lift to the
+   on-surface-variant tone that the rest of the form already passes with. */
+#editProductModal input::placeholder,
+#editProductModal textarea::placeholder{color:rgb(var(--color-on-surface-variant))!important;opacity:1!important}
+
+/* ---- v2.9.18 header: on a phone the title needs its own room, not the top bar's ----- */
+@media (max-width:1023px){
+  #adminContainer header.h-20{height:auto!important;min-height:60px!important;padding:8px 12px!important;gap:10px}
+  #adminContainer header.h-20>div:first-child{
+    display:grid!important;grid-template-columns:auto minmax(0,1fr);grid-auto-rows:min-content;
+    align-items:center;column-gap:8px;row-gap:1px;min-width:0;flex:1 1 auto
+  }
+  #adminContainer header.h-20>div:first-child>button{grid-column:1;grid-row:1 / span 2;justify-self:start}
+  #currentTabTitle{grid-column:2;grid-row:1;font-size:15px!important;line-height:1.3!important;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;margin:0}
+  #v29Sub{grid-column:2;grid-row:2;font-size:9.5px!important;line-height:1.35;margin:0!important;max-width:100%!important}
+  #adminContainer header.h-20>div:last-child{gap:5px!important;flex:0 0 auto}
+  #adminContainer header.h-20>div:last-child>a{padding:6px 8px!important}
+  #adminContainer header.h-20>div:last-child>a>span:first-child{display:none}
+  #adminContainer header.h-20 button[aria-label="Toggle Theme"]{padding:8px!important}
+}
+
+/* ---- v2.9.19 the controls he flagged: search, stock stepper, row actions, bulk bar -----
+   He said the fields and arrows are small, the arrows sit on the words, and typing in the
+   search box hides the text. Everything below is a physical-padding fix and a bigger target. */
+#panel-products .products-search-box{position:relative}
+#panel-products .products-search-box>span{
+  right:14px!important;left:auto!important;top:50%!important;transform:translateY(-50%)!important;
+  font-size:20px!important;pointer-events:none
+}
+/* #adminMainScroll carries a broad input padding rule with !important, so this selector has to
+   out-rank it: hence the #adminMainScroll prefix on both the desktop and the phone rule. */
+#adminMainScroll #panel-products .products-search-box input{
+  height:46px!important;min-height:46px!important;
+  padding:12px 46px 12px 14px!important;   /* icon sits at right:14 and is 20 wide, so 46 keeps text clear */
+  font-size:13.5px!important;border-radius:12px!important
+}
+#panel-products .products-search-box input::-webkit-search-cancel-button{margin-inline-end:4px}
+
+/* stock stepper: 44px targets, the number in its own box, nothing touching */
+#panel-products .products-admin-table th:nth-child(1){width:28%!important}
+#panel-products .products-admin-table th:nth-child(2){width:12%!important}
+#panel-products .products-admin-table th:nth-child(3){width:11%!important}
+#panel-products .products-admin-table th:nth-child(4){width:10%!important}
+#panel-products .products-admin-table th:nth-child(5){width:18%!important}
+#panel-products .products-admin-table th:nth-child(6){width:9%!important}
+#panel-products .products-admin-table th:nth-child(7){width:12%!important}
+#panel-products .products-admin-table th,
+#panel-products .products-admin-table td{padding:9px 8px!important}
+#panel-products .product-admin-row{height:70px}
+#panel-products .stock-stepper{gap:5px!important;height:auto!important;align-items:center;justify-content:center}
+#adminMainScroll #panel-products .stock-stepper button{
+  width:44px!important;height:44px!important;min-width:44px!important;min-height:44px!important;
+  border-radius:11px!important;padding:0!important;flex:0 0 auto
+}
+#panel-products .stock-stepper button .material-symbols-outlined{font-size:20px!important;line-height:1}
+#adminMainScroll #panel-products .stock-stepper input{
+  width:58px!important;min-width:58px!important;height:44px!important;min-height:44px!important;
+  font-size:14px!important;font-weight:800!important;padding:0 2px!important;flex:0 0 auto;
+  border-radius:11px!important
+}
+/* row actions: 36px targets, and the column is wide enough to hold all three */
+#panel-products .product-row-actions{gap:4px!important;justify-content:center;flex-wrap:nowrap}
+#panel-products .row-action{
+  width:36px!important;height:36px!important;min-width:36px!important;min-height:36px!important;
+  border-radius:10px!important;padding:0!important;flex:0 0 auto
+}
+#panel-products .row-action .material-symbols-outlined{font-size:19px!important}
+#panel-products .v101-product-check{width:18px!important;height:18px!important}
+
+/* bulk bar: same target size as the rest of the row */
+#panel-products .v101-bulk-toolbar select,
+#panel-products .v101-bulk-toolbar input{min-height:40px!important;height:40px!important;font-size:13px!important}
+#panel-products .v101-bulk-toolbar button{min-height:40px!important;height:40px!important;padding:0 16px!important;font-size:13px!important}
+
+@media (max-width:767px){
+  #adminMainScroll #panel-products .products-search-box input{height:48px!important;min-height:48px!important;padding:13px 48px 13px 14px!important}
+  #adminMainScroll #panel-products .stock-stepper button{width:44px!important;height:44px!important;min-width:44px!important;min-height:44px!important}
+  #adminMainScroll #panel-products .stock-stepper input{width:52px!important;min-width:52px!important;height:44px!important;min-height:44px!important}
+  #panel-products .row-action{width:34px!important;height:34px!important;min-width:34px!important;min-height:34px!important}
+  #panel-products .products-admin-table th:nth-child(1){width:46%!important}
+  #panel-products .products-admin-table th:nth-child(4){width:20%!important}
+  #panel-products .products-admin-table th:nth-child(5){width:20%!important}
+  #panel-products .products-admin-table th:nth-child(7){width:14%!important}
+}
