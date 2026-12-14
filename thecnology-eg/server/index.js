@@ -518,8 +518,63 @@ async function migrateLegacyPasswords() {
     }
   } catch (err) { console.error('Legacy password migration error:', err); }
 }
+
+// ---- v2.9.16: the Christmas offer plate was uploaded as the product's MAIN image ----
+// Setting the discounts came with a Christmas offer graphic (price + QR + phone) that was
+// uploaded as each product's main photo. The grid, the cart, the share card and the OG image
+// all read `image`, so the plate covered the product. Put the real photo back as the main
+// image and keep the plate as the last gallery image, so nothing is lost.
+// Idempotent: a product is only touched while its main image is still that plate.
+const OFFER_PLATE_PHOTO_REPAIRS = [
+  { productId: '6a36cfd4d0d4d0e7b40115fa', plateId: 'technology_store/yanqd9vlve8bmunze9aj', photoId: 'technology_store/vkrykomeqqdhrtl5gcb2' },
+  { productId: '6b1ee2283ebac35b0e9a6051', plateId: 'technology_store/jc9fnjawuvhzhqlifqnu', photoId: 'technology_store/f8ljiqhbnyj1p48fajca' },
+  { productId: '6aff5377d9490589f0a6bf34', plateId: 'technology_store/zixiildbradkjdqajlws', photoId: 'technology_store/reom6kgbx4ra6au1axh5' },
+  { productId: '6a733b3946f39d931e05afd3', plateId: 'technology_store/eauvpiu1fyzxnseinr3w', photoId: 'technology_store/bm2rgsoyehgwpcnrf3ra' },
+  { productId: '6a36cfd4d0d4d0e7b40115b2', plateId: 'technology_store/du9jdtqy1vnmvuc6motv', photoId: 'technology_store/o1vbzzmesqwglplzpzfp' },
+  { productId: '6a36cfd4d0d4d0e7b401159d', plateId: 'technology_store/pouactmusdlbgqkw6qcl', photoId: 'technology_store/hxzv1msgbq0cyakleeny' },
+  { productId: '6a36cfd4d0d4d0e7b4011580', plateId: 'technology_store/vtxlfxyjepeed5wa75e2', photoId: 'technology_store/nejnnzqw60uhcydbes6a' }
+];
+let offerPlatePhotoRepairStarted = false;
+async function restoreProductPhotosReplacedByOfferPlates() {
+  if (offerPlatePhotoRepairStarted) return;
+  offerPlatePhotoRepairStarted = true;
+  try {
+    const ids = OFFER_PLATE_PHOTO_REPAIRS.map(fix => fix.productId);
+    // One indexed read. After the first successful run the filter below matches nothing,
+    // so a cold start costs a single $in lookup and writes nothing.
+    const products = await Product.find({ _id: { $in: ids } }).select('title image imagePublicId additionalImages').lean();
+    const ops = [];
+    for (const product of products) {
+      const fix = OFFER_PLATE_PHOTO_REPAIRS.find(f => f.productId === String(product._id));
+      if (!fix || !product.image || !String(product.image).includes(fix.plateId)) continue;
+      const gallery = Array.isArray(product.additionalImages) ? product.additionalImages : [];
+      const photo = gallery.find(a => a && String(a.url || '').includes(fix.photoId));
+      if (!photo || !photo.url) {
+        console.warn(`[offer-plate] no original photo found for ${fix.productId}; left untouched`);
+        continue;
+      }
+      const rest = gallery.filter(a => a !== photo && !String((a && a.url) || '').includes(fix.plateId));
+      // Keep the Christmas graphic in the gallery instead of deleting it.
+      rest.push({ url: product.image, publicId: product.imagePublicId || fix.plateId });
+      ops.push({
+        updateOne: {
+          // The filter repeats the "still the plate" check, so two instances starting at once
+          // cannot both write, and a product is never touched twice.
+          filter: { _id: product._id, image: product.image },
+          update: { $set: { image: photo.url, imagePublicId: photo.publicId || fix.photoId, additionalImages: rest } }
+        }
+      });
+    }
+    if (!ops.length) return;
+    const result = await Product.bulkWrite(ops);
+    console.log(`[offer-plate] restored the product photo on ${result.modifiedCount} product(s)`);
+  } catch (err) { console.error('Offer plate photo repair error:', err); }
+}
 async function initDefaultAdmin() {
   await migrateLegacyPasswords();
+  // Not awaited: it runs alongside the first request instead of delaying it, and a cold start
+  // that is frozen before it finishes simply retries on the next one (the write is idempotent).
+  restoreProductPhotosReplacedByOfferPlates();
   try {
     const count = await AdminUser.countDocuments();
     if (count === 0) {
@@ -4827,4 +4882,4 @@ if (require.main === module) {
 module.exports = app;
 module.exports.handler = serverless(app);
 // Internals used only by the automated tests in /tests (never exposed over HTTP).
-module.exports.__internals = { initDefaultAdmin, migrateLegacyPasswords, validateEnvironment, isWeakSecret, createRateLimiter, rateLimitHit, rateLimitPeek, getClientIp, hashPassword, verifyPassword, generateTotpCode, createAdminSession, ensureDBConnection };
+module.exports.__internals = { initDefaultAdmin, migrateLegacyPasswords, restoreProductPhotosReplacedByOfferPlates, validateEnvironment, isWeakSecret, createRateLimiter, rateLimitHit, rateLimitPeek, getClientIp, hashPassword, verifyPassword, generateTotpCode, createAdminSession, ensureDBConnection };
