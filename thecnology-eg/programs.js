@@ -13,9 +13,8 @@ function setupNav() {
   window.searchProducts = () => { clearTimeout(timer); const i = document.activeElement?.matches('input[placeholder="ابحث في الكتالوج..."]') ? document.activeElement : byId('searchInput'); const t = String(i?.value || '').trim(); if (t) timer = setTimeout(() => go(t), 1100); };
   document.querySelectorAll('input[placeholder="ابحث في الكتالوج..."]').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); go(i.value.trim()); } }));
   window.toggleTheme = () => { const d = document.documentElement.classList.toggle('dark'); try { localStorage.setItem('theme', d ? 'dark' : 'light'); } catch (_) {} };
-  const m = byId('mobileMenu'), b = byId('mobileMenuBtn');
-  b?.setAttribute('aria-expanded', 'false');
-  b?.addEventListener('click', () => { if (!m) return; const open = m.classList.toggle('hidden') === false; m.classList.toggle('flex', open); b.setAttribute('aria-expanded', String(open)); });
+  // v2.9.20: the header menu is bound once, in app.js, on the button itself (capture phase).
+  // Binding it here as well toggled the menu twice per tap, so it never opened on this page.
 }
 function btn(href, cls, text, attrs = {}) { const a = el('a', 'tech-prog-btn ' + cls, text); a.href = href; Object.entries(attrs).forEach(([k, v]) => a.setAttribute(k, v)); return a; }
 const fmt = n => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ج.م';

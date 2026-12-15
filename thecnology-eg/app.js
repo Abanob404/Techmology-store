@@ -545,7 +545,8 @@ function dateWindowActive(start, end) {
 }
 function applyPromoBanner(settings = {}) {
     document.getElementById('storePromoBanner')?.remove();
-    if (!settings.promoBannerEnabled || settings.promoBannerActive === false || !dateWindowActive(settings.promoBannerStartsAt, settings.promoBannerEndsAt)) return;
+    // v2.9.21: the strip's space is reserved in the HTML/CSS, so a disabled banner must give it back.
+    if (!settings.promoBannerEnabled || settings.promoBannerActive === false || !dateWindowActive(settings.promoBannerStartsAt, settings.promoBannerEndsAt)) { syncPromoOffset(false); return; }
     const main = document.querySelector('main.site-main, main.products-main, main'); if (!main) return;
     const fx = window.OccasionFX || null;
     const theme = fx ? fx.resolveTheme(settings.promoBannerTheme) : '';
@@ -570,6 +571,7 @@ function mountPromoBanner(el, fallbackMain){
     let stack = document.getElementById('occTopStack');
     if (!stack) { stack = document.createElement('div'); stack.id='occTopStack'; stack.className='occ-top-stack'; const first = host.firstElementChild; if (first) first.insertAdjacentElement('afterend', stack); else host.appendChild(stack); }
     stack.appendChild(el);
+    stack.removeAttribute('aria-hidden');
     el.classList.add('in-header');
     syncPromoOffset(true);
 }
@@ -660,34 +662,33 @@ function getFallbackImage(product) {
 }
 
 // جلب المنتجات وتفعيل البحث
+// v2.9.21: one skeleton card that matches the real card's box (same classes, same rows), so the
+// swap from skeleton to product does not change the row height.
+const CATALOG_SKELETON_CARD = `<article class="catalog-product-card catalog-skeleton-card glass-panel rounded-xl overflow-hidden flex flex-col h-full border border-outline-variant/30 animate-pulse" aria-hidden="true">
+    <div class="relative aspect-square w-full bg-surface-variant/40"></div>
+    <div class="catalog-product-body flex flex-col flex-1">
+        <div class="catalog-card-flagrow"><span class="block h-5 w-16 rounded-full bg-surface-variant/50"></span></div>
+        <div class="catalog-card-meta"><span class="block h-3 w-1/2 rounded bg-surface-variant/40"></span></div>
+        <div class="catalog-product-title"><span class="block h-3 w-11/12 rounded bg-surface-variant/50 mb-1"></span><span class="block h-3 w-3/4 rounded bg-surface-variant/50"></span></div>
+        <div class="catalog-product-footer mt-auto flex flex-col border-t border-outline-variant/30">
+            <div class="flex items-center justify-between gap-2"><span class="block h-6 w-1/3 rounded bg-surface-variant/50"></span><span class="block h-8 w-8 rounded-full bg-surface-variant/50"></span></div>
+            <span class="block h-9 w-full rounded-lg bg-surface-variant/50"></span>
+        </div>
+    </div>
+</article>`;
+function catalogSkeletonHtml(count = 16) {
+    return Array.from({ length: Math.max(1, count) }, () => CATALOG_SKELETON_CARD).join('');
+}
+
 async function fetchProducts() {
     const grid = document.getElementById('productsGrid');
     const pagePath = window.location.pathname.toLowerCase();
     const isProductsPage = pagePath.includes('products') || pagePath.includes('products.html');
 
-    if (grid) {
-        let skeletonHtml = '';
-        for(let i = 0; i < 8; i++) {
-            skeletonHtml += `
-                <article class="glass-panel rounded-xl overflow-hidden flex flex-col h-full border border-outline-variant/30 animate-pulse">
-                    <div class="relative aspect-square bg-surface-variant/50 w-full"></div>
-                    <div class="p-3 md:p-5 flex flex-col flex-1 gap-3">
-                        <div class="h-3 bg-surface-variant/50 rounded w-1/4"></div>
-                        <div class="h-5 bg-surface-variant/50 rounded w-3/4 mb-2"></div>
-                        <div class="space-y-2 mb-4">
-                            <div class="h-2 bg-surface-variant/30 rounded w-full"></div>
-                            <div class="h-2 bg-surface-variant/30 rounded w-5/6"></div>
-                            <div class="h-2 bg-surface-variant/30 rounded w-4/6"></div>
-                        </div>
-                        <div class="mt-auto pt-3 md:pt-4 border-t border-outline-variant/30 flex justify-between">
-                            <div class="h-6 bg-surface-variant/50 rounded w-1/3"></div>
-                            <div class="h-6 bg-surface-variant/50 rounded w-8 rounded-full"></div>
-                        </div>
-                    </div>
-                </article>
-            `;
-        }
-        grid.innerHTML = skeletonHtml;
+    // v2.9.21: the skeleton lives in the HTML now (16 cards, same box as a real card), so the grid
+    // has its final height before JS runs. Only inject it when a page ships without one.
+    if (grid && !grid.querySelector('.catalog-skeleton-card')) {
+        grid.innerHTML = catalogSkeletonHtml(16);
     }
 
     try {

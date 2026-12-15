@@ -1,4 +1,4 @@
-const CACHE_NAME = 'technology-store-v11-9-20-hotfix';
+const CACHE_NAME = 'technology-store-v11-9-21-cls';
 const APP_SHELL = [
   '/',
   '/products',
@@ -31,6 +31,7 @@ const APP_SHELL = [
   '/icon-512-maskable.png',
   '/fonts/fonts.css',
   '/fonts/Cairo/Cairo-arabic.woff2',
+  '/fonts/Cairo/Cairo-latin.woff2',
   '/assets/no-image.svg'
 ];
 

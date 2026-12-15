@@ -76,3 +76,20 @@ html{scroll-padding-top:calc(var(--site-header-h) + var(--promo-h,0px) + 8px)}
 .store-promo-banner,.store-promo-banner.in-header{background:none!important}
 .occ-top-stack{filter:none;box-shadow:none}
 .seasonal-greeting.occ-greet{box-shadow:none;background:rgb(var(--color-primary)/.14)!important;color:rgb(var(--color-on-surface))!important;border:1px solid rgb(var(--color-primary)/.28)}
+
+/* ---------- v2.9.21: the header stack is a reserved, fixed-height strip ---------- */
+/* The promo banner and the seasonal greeting are inserted after the settings request resolves.
+   Before v2.9.21 they grew the fixed header, and body{padding-top:var(--promo-h)} then pushed the
+   whole page down by their height, twice (banner mount, then greeting strip), and again when the
+   greeting was removed 7s later. That was the largest single layout shift on every page. */
+:root{--promo-h:52px;--site-header-h:64px;--promo-strip-h:44px}
+@media(min-width:768px){:root{--site-header-h:76px}}
+.store-promo-banner.in-header .store-promo-banner__inner{height:var(--promo-strip-h);min-height:var(--promo-strip-h);max-height:var(--promo-strip-h);overflow:hidden}
+.store-promo-banner.in-header .store-promo-banner__copy{min-width:0;flex:1 1 auto}
+.store-promo-banner.in-header .store-promo-banner__copy strong{display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.store-promo-banner.is-placeholder{visibility:hidden}
+/* the greeting is a floating pill now: it must never take layout space, so it cannot shift the page
+   when it appears and when it is removed. */
+.seasonal-greeting.occ-greet-strip{position:fixed!important;top:auto!important;bottom:calc(84px + env(safe-area-inset-bottom,0px))!important;inset-inline-start:50%!important;left:auto!important;width:max-content!important;max-width:calc(100vw - 32px)!important;margin:0!important;padding:7px 16px!important;max-height:none!important;overflow:visible!important;border-radius:999px!important;z-index:45!important;pointer-events:none!important;opacity:0;transform:translate(-50%,8px);transition:opacity .3s ease,transform .3s ease;box-shadow:0 10px 28px -10px rgba(0,0,0,.65)}
+.seasonal-greeting.occ-greet-strip.show{opacity:1;transform:translate(-50%,0)}
+@media(min-width:768px){.seasonal-greeting.occ-greet-strip{bottom:24px!important}}

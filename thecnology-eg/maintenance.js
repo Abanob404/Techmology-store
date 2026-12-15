@@ -112,9 +112,8 @@ function setupNav(){
     if(ev.key==='Enter'){ev.preventDefault();clearTimeout(searchTimer);const term=el.value.trim();if(term)location.href='/products?q='+encodeURIComponent(term);}
   }));
   window.toggleTheme=()=>{const dark=document.documentElement.classList.toggle('dark');try{localStorage.setItem('theme',dark?'dark':'light')}catch(_){}};
-  const mobile=byId('mobileMenu'),btn=byId('mobileMenuBtn');
-  btn?.setAttribute('aria-expanded','false');
-  btn?.addEventListener('click',()=>{if(!mobile)return;const open=mobile.classList.toggle('hidden')===false;mobile.classList.toggle('flex',open);btn.setAttribute('aria-expanded',String(open));});
+  // v2.9.20: the header menu is bound once, in app.js, on the button itself (capture phase).
+  // Binding it here as well toggled the menu twice per tap, so it never opened on this page.
 }
 function init(){
   setupNav();
