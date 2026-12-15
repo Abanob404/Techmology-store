@@ -1,4 +1,4 @@
-const CACHE_NAME = 'technology-store-v11-9-23-catalog';
+const CACHE_NAME = 'technology-store-v11-9-24-greeting';
 const APP_SHELL = [
   '/',
   '/products',

@@ -37,11 +37,6 @@ body.occ-fx-paused .occ-fx-layer .occ-p{animation-play-state:paused}
 
 .store-promo-banner.occ-themed .store-promo-banner__inner{overflow:hidden}
 
-/* per-theme palettes */
-
-/* themed greeting pill */
-.seasonal-greeting.occ-greet{background:var(--rd-grad);color:#fff;border:none;font-weight:900}
-
 /* admin preview wrapper: renders the real storefront banner markup inside a card */
 .occ-preview{margin-top:6px;pointer-events:none}
 .occ-preview .store-promo-banner{width:100%;margin:0;padding-top:0}
@@ -61,10 +56,6 @@ body.occ-fx-paused .occ-fx-layer .occ-p{animation-play-state:paused}
 body{padding-top:var(--promo-h,0px)}
 .mobile-category-shell{top:calc(var(--site-header-h) + var(--promo-h,0px))!important}
 html{scroll-padding-top:calc(var(--site-header-h) + var(--promo-h,0px) + 8px)}
-/* greeting strip: own space, never overlays anything */
-.seasonal-greeting.occ-greet-strip{position:static;transform:none;left:auto;top:auto;z-index:auto;opacity:0;max-height:0;margin:0;padding:0 14px;overflow:hidden;border-radius:12px;font-size:12px;line-height:1.6;text-align:center;max-width:none;width:100%;pointer-events:none;transition:max-height .35s ease,opacity .35s ease,margin .35s ease,padding .35s ease}
-.seasonal-greeting.occ-greet-strip.show{opacity:1;max-height:44px;padding:5px 14px;margin:6px 0 2px;transform:none}
-.seasonal-greeting.occ-greet-strip:not(.occ-greet){background:rgb(var(--color-primary)/.92);color:rgb(var(--color-on-primary));backdrop-filter:none}
 /* falling pieces sit BEHIND page content (and never take clicks) */
 .occ-fx-layer,.seasonal-effect-layer{z-index:-1!important;pointer-events:none!important}
 @media (max-width:640px){.occ-top-stack{padding:0 8px}}
@@ -75,7 +66,6 @@ html{scroll-padding-top:calc(var(--site-header-h) + var(--promo-h,0px) + 8px)}
 .occ-banner-decor{opacity:.95}
 .store-promo-banner,.store-promo-banner.in-header{background:none!important}
 .occ-top-stack{filter:none;box-shadow:none}
-.seasonal-greeting.occ-greet{box-shadow:none;background:rgb(var(--color-primary)/.14)!important;color:rgb(var(--color-on-surface))!important;border:1px solid rgb(var(--color-primary)/.28)}
 
 /* ---------- v2.9.21: the header stack is a reserved, fixed-height strip ---------- */
 /* The promo banner and the seasonal greeting are inserted after the settings request resolves.
@@ -88,8 +78,4 @@ html{scroll-padding-top:calc(var(--site-header-h) + var(--promo-h,0px) + 8px)}
 .store-promo-banner.in-header .store-promo-banner__copy{min-width:0;flex:1 1 auto}
 .store-promo-banner.in-header .store-promo-banner__copy strong{display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .store-promo-banner.is-placeholder{visibility:hidden}
-/* the greeting is a floating pill now: it must never take layout space, so it cannot shift the page
-   when it appears and when it is removed. */
-.seasonal-greeting.occ-greet-strip{position:fixed!important;top:auto!important;bottom:calc(84px + env(safe-area-inset-bottom,0px))!important;inset-inline-start:50%!important;left:auto!important;width:max-content!important;max-width:calc(100vw - 32px)!important;margin:0!important;padding:7px 16px!important;max-height:none!important;overflow:visible!important;border-radius:999px!important;z-index:45!important;pointer-events:none!important;opacity:0;transform:translate(-50%,8px);transition:opacity .3s ease,transform .3s ease;box-shadow:0 10px 28px -10px rgba(0,0,0,.65)}
-.seasonal-greeting.occ-greet-strip.show{opacity:1;transform:translate(-50%,0)}
-@media(min-width:768px){.seasonal-greeting.occ-greet-strip{bottom:24px!important}}
+@media(min-width:768px){}

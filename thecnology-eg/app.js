@@ -589,7 +589,6 @@ function syncPromoOffset(observe){
 }
 function applySeasonalEffect(settings = {}) {
     document.getElementById('seasonalEffectLayer')?.remove();
-    document.getElementById('seasonalGreeting')?.remove();
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (reduce || !settings.seasonalEffectEnabled || settings.seasonalEffect === 'off' || settings.seasonalEffectActive === false || !dateWindowActive(settings.seasonalEffectStartsAt, settings.seasonalEffectEndsAt)) return;
     const map={snow:['❄','❅','✦'],hearts:['♥','♡','❤'],spring:['🌸','✿','❀'],autumn:['🍂','🍁','❧'],ramadan:['🌙','✦','★','✨'],eid:['✨','★','🎊','✦'],confetti:['◆','●','▲','■']};
@@ -610,20 +609,6 @@ function applySeasonalEffect(settings = {}) {
       layer.appendChild(frag);
     }
     document.body.appendChild(layer);
-    if(settings.seasonalMessage){
-        // v2.9.7: greeting is a slim strip in the header stack (above the banner). It takes its own space, so it can never cover anything, then collapses.
-        const host = getPromoHost();
-        if (host) {
-            let stack = document.getElementById('occTopStack');
-            if (!stack) { stack = document.createElement('div'); stack.id='occTopStack'; stack.className='occ-top-stack'; const first = host.firstElementChild; if (first) first.insertAdjacentElement('afterend', stack); else host.appendChild(stack); }
-            const msg=document.createElement('div'); msg.id='seasonalGreeting'; msg.className='seasonal-greeting occ-greet-strip' + (theme ? ` occ-greet occ-theme-${theme}` : '');
-            const t=document.createElement('span'); t.textContent=settings.seasonalMessage; msg.appendChild(t);
-            stack.insertAdjacentElement('afterbegin', msg); syncPromoOffset(true);
-            requestAnimationFrame(()=>requestAnimationFrame(()=>msg.classList.add('show')));
-            setTimeout(()=>msg.classList.remove('show'),6500);
-            setTimeout(()=>{ msg.remove(); syncPromoOffset(false); },7200);
-        }
-    }
 }
 function applyStoreGrowthSettings(settings={}) {
     // v2.9.18: the promo banner takes layout space, so it stays here and its height is settled before

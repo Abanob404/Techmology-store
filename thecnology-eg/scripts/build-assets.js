@@ -17,7 +17,7 @@ const { minify } = require('terser');
 
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
-const VERSION = '2.9.23';
+const VERSION = '2.9.24';
 
 // Exact stylesheet order each page used before the bundle, so the cascade is unchanged.
 const COMMON = [
