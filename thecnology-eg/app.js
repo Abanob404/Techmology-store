@@ -639,10 +639,20 @@ function applyStoreGrowthSettings(settings={}) {
     initPushOptIn(settings); renderHomeGrowthSections(); renderRecentlyViewed(); renderCompareBar(); setupSmartSearchSuggestions();
 }
 
+// v2.9.22: one settings request for the whole page. The <head> starts it during HTML parse
+// (window.__techSettingsPrefetch) so the header logo, the hero and the promo strip resolve before
+// the page has finished painting instead of seconds later.
+function fetchStoreSettings() {
+    if (window.__techSettingsPrefetch) return window.__techSettingsPrefetch.then(v => v || fetchStoreSettingsDirect());
+    return fetchStoreSettingsDirect();
+}
+function fetchStoreSettingsDirect() {
+    return fetch(`${BASE_URL}/api/settings`).then(r => r.ok ? r.json() : null).catch(() => null);
+}
+
 async function loadStoreSettings() {
     try {
-        const response = await fetch(`${BASE_URL}/api/settings`);
-        const settings = await response.json();
+        const settings = await fetchStoreSettings();
         if (settings) {
             if (settings.defaultProductImage) window.defaultProductImage = settings.defaultProductImage;
             window.isShippingEnabled = settings.isShippingEnabled || false;
@@ -703,7 +713,7 @@ async function fetchProducts() {
         });
         const productsPromise = (window.__techProductsPrefetch || Promise.resolve(null))
             .then(data => data || fetchProductsNow());
-        const settingsPromise = fetch(`${BASE_URL}/api/settings`).then(r => r.ok ? r.json() : ({})).catch(() => ({}));
+        const settingsPromise = fetchStoreSettings().then(s => s || ({}));
         let analyticsPromise = null;
 
         const allFetchedProducts = await productsPromise;
@@ -2329,8 +2339,8 @@ async function checkoutWhatsApp() {
 // تحميل الهوية البصرية (اللوجو والخلفية) من السيرفر
 async function loadStoreBranding() {
     try {
-        const response = await fetch(`${BASE_URL}/api/settings`);
-        const settings = await response.json();
+        const settings = await fetchStoreSettings();
+        if (!settings) throw new Error('no settings');
 
         // تطبيق اللوجو من Cloudinary (يعمل على كل الأجهزة)
         if (settings.storeLogo) {

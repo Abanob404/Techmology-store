@@ -17,7 +17,7 @@ const { minify } = require('terser');
 
 const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
-const VERSION = '2.9.21';
+const VERSION = '2.9.23';
 
 // Exact stylesheet order each page used before the bundle, so the cascade is unchanged.
 const COMMON = [
@@ -39,7 +39,7 @@ const CSS_GROUPS = {
   programs: [...COMMON, 'programs.css', 'redesign-tokens.css', 'redesign.css', 'redesign-app.css', 'share.css']
 };
 
-const JS_FILES = ['app.js', 'share.js', 'tour.js', 'merch-ranking.js', 'occasions-themes.js', 'maintenance.js', 'programs.js'];
+const JS_FILES = ['catalog-core.js', 'app.js', 'share.js', 'tour.js', 'merch-ranking.js', 'occasions-themes.js', 'maintenance.js', 'programs.js'];
 
 for (const [name, files] of Object.entries(CSS_GROUPS)) {
   const source = files.map((f) => `/* ${f} */\n` + read(f)).join('\n');

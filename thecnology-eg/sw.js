@@ -1,9 +1,10 @@
-const CACHE_NAME = 'technology-store-v11-9-21-cls';
+const CACHE_NAME = 'technology-store-v11-9-23-catalog';
 const APP_SHELL = [
   '/',
   '/products',
   '/services',
   '/app.min.js',
+  '/catalog-core.min.js',
   '/share.min.js',
   '/bundle-catalog.min.css',
   '/bundle-services.min.css',
