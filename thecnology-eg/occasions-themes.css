@@ -67,15 +67,21 @@ html{scroll-padding-top:calc(var(--site-header-h) + var(--promo-h,0px) + 8px)}
 .store-promo-banner,.store-promo-banner.in-header{background:none!important}
 .occ-top-stack{filter:none;box-shadow:none}
 
-/* ---------- v2.9.21: the header stack is a reserved, fixed-height strip ---------- */
-/* The promo banner and the seasonal greeting are inserted after the settings request resolves.
-   Before v2.9.21 they grew the fixed header, and body{padding-top:var(--promo-h)} then pushed the
-   whole page down by their height, twice (banner mount, then greeting strip), and again when the
-   greeting was removed 7s later. That was the largest single layout shift on every page. */
-:root{--promo-h:52px;--site-header-h:64px;--promo-strip-h:44px}
-@media(min-width:768px){:root{--site-header-h:76px}}
-.store-promo-banner.in-header .store-promo-banner__inner{height:var(--promo-strip-h);min-height:var(--promo-strip-h);max-height:var(--promo-strip-h);overflow:hidden}
-.store-promo-banner.in-header .store-promo-banner__copy{min-width:0;flex:1 1 auto}
-.store-promo-banner.in-header .store-promo-banner__copy strong{display:block;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* ---------- v2.9.26: the two-row header stack, with both rows reserved ---------- */
+/* v2.9.20 had a greeting strip row above the promo banner row. v2.9.24 removed the greeting and the
+   banner's inner content spread out (CTA pinned left, text at the right edge). Both rows are back and
+   the height of the whole stack is fixed in CSS, so nothing moves when the greeting fills in or fades. */
+/* v2.9.20's greeting pill look, restored verbatim */
+.seasonal-greeting.occ-greet{background:var(--rd-grad);color:#fff;border:none;font-weight:900}
+.seasonal-greeting.occ-greet{box-shadow:none;background:rgb(var(--color-primary)/.14)!important;color:rgb(var(--color-on-surface))!important;border:1px solid rgb(var(--color-primary)/.28)}
+:root{--promo-h:91px;--promo-strip-h:44px;--greet-h:31px}
+@media(min-width:768px){:root{--promo-h:96px}}
+/* the greeting keeps its own row, permanently: it fades its text, never its space */
+.seasonal-greeting.occ-greet-strip{position:static!important;transform:none!important;left:auto!important;top:auto!important;bottom:auto!important;z-index:auto!important;height:var(--greet-h)!important;max-height:none!important;margin:6px 0 2px!important;padding:5px 14px!important;overflow:hidden!important;border-radius:12px!important;font-size:12px!important;line-height:1.6!important;text-align:center!important;width:100%!important;max-width:none!important;pointer-events:none!important;box-sizing:border-box!important;opacity:0;transition:opacity .35s ease}
+.seasonal-greeting.occ-greet-strip.is-on{opacity:1}
+.seasonal-greeting.occ-greet-strip.is-faded{opacity:0}
+/* v2.9.27: no timer, so no empty band; an empty row takes no space at all (settled before first paint) */
+.seasonal-greeting.occ-greet-strip:empty{display:none!important;height:0!important;margin:0!important;padding:0!important;border:0!important}
+/* the banner row is exactly as v2.9.20 laid it out: content grouped, decorations on the inline end */
+.store-promo-banner.in-header .store-promo-banner__inner{min-height:var(--promo-strip-h)}
 .store-promo-banner.is-placeholder{visibility:hidden}
-@media(min-width:768px){}

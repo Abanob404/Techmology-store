@@ -543,10 +543,33 @@ function dateWindowActive(start, end) {
     const now = Date.now(); const s = start ? new Date(start).getTime() : 0; const e = end ? new Date(end).getTime() : Infinity;
     return (!Number.isFinite(s) || now >= s) && (!Number.isFinite(e) || now <= e);
 }
+/* v2.9.27: the greeting is a real row of the header stack and stays filled for as long as the promo
+   banner is active. No timer, no fade-out, so the reserved row is never left as an empty band.
+   It is filled in the same synchronous pass that mounts the banner, and the row collapses only when
+   there is no greeting to show, which also happens in that pass (never later, so no layout shift). */
+function fillGreetingRow(settings = {}, bannerActive = false) {
+    const greet = document.getElementById('seasonalGreeting');
+    if (!greet) return;
+    const seasonalOn = !!(settings.seasonalEffectEnabled && settings.seasonalEffect !== 'off' && settings.seasonalEffectActive !== false && dateWindowActive(settings.seasonalEffectStartsAt, settings.seasonalEffectEndsAt));
+    const msg = (bannerActive && seasonalOn) ? String(settings.seasonalMessage || '').trim() : '';
+    if (!msg) {
+        greet.className = 'seasonal-greeting occ-greet-strip';
+        greet.textContent = '';
+        greet.setAttribute('aria-hidden', 'true');
+        return;
+    }
+    const fx = window.OccasionFX || null;
+    const theme = fx ? fx.resolveTheme(settings.seasonalTheme || settings.seasonalEffect) : '';
+    greet.className = 'seasonal-greeting occ-greet-strip occ-greet' + (theme ? ` occ-theme-${theme}` : '');
+    greet.textContent = msg;
+    greet.removeAttribute('aria-hidden');
+    greet.classList.add('is-on');
+}
 function applyPromoBanner(settings = {}) {
     document.getElementById('storePromoBanner')?.remove();
     // v2.9.21: the strip's space is reserved in the HTML/CSS, so a disabled banner must give it back.
-    if (!settings.promoBannerEnabled || settings.promoBannerActive === false || !dateWindowActive(settings.promoBannerStartsAt, settings.promoBannerEndsAt)) { syncPromoOffset(false); return; }
+    if (!settings.promoBannerEnabled || settings.promoBannerActive === false || !dateWindowActive(settings.promoBannerStartsAt, settings.promoBannerEndsAt)) { fillGreetingRow(settings, false); syncPromoOffset(false); return; }
+    fillGreetingRow(settings, true);
     const main = document.querySelector('main.site-main, main.products-main, main'); if (!main) return;
     const fx = window.OccasionFX || null;
     const theme = fx ? fx.resolveTheme(settings.promoBannerTheme) : '';
@@ -609,6 +632,8 @@ function applySeasonalEffect(settings = {}) {
       layer.appendChild(frag);
     }
     document.body.appendChild(layer);
+    // v2.9.27: the greeting row is filled by fillGreetingRow() from applyPromoBanner, so it is settled
+    // in the same pass as the banner and before the first paint. It never fades on a timer.
 }
 function applyStoreGrowthSettings(settings={}) {
     // v2.9.18: the promo banner takes layout space, so it stays here and its height is settled before
@@ -1148,7 +1173,15 @@ function renderProducts(categoryFilter = "all", searchTerm = "", append = false)
     const pageProducts = filtered.slice(start, end);
     // Skip rebuilding the same cards (the load sequence used to render the same first page 3 times).
     const renderSig = pageProducts.map(p => [p._id, p.price, p.oldPrice, p.image, p.title, p.quantity, p.isHidden].join('~')).join('|') + '#' + currentSort;
-    if (!append && pageProducts.length && grid.dataset.renderSig === renderSig && grid.querySelector('.catalog-product-card')) {
+    // v2.9.25: catalog-core.js already painted this exact page (same ids, same order) before this bundle
+    // ran, so rebuilding it here was a second full render - the longest duplicate task on the page.
+    // Skip only when it really is the same set, and only when the admin has not turned off a card
+    // feature that the early render drew unconditionally.
+    const earlyFlagsMatch = !(window.storeSettings && (window.storeSettings.enableWishlist === false || window.storeSettings.enableCompare === false));
+    const earlyIds = window.__earlyIds || '';
+    const theseIds = pageProducts.map(p => String(p._id)).join('|');
+    const earlyAlreadyPainted = Boolean(earlyIds) && earlyIds === theseIds && earlyFlagsMatch && grid.querySelector('.catalog-product-card');
+    if (!append && pageProducts.length && (earlyAlreadyPainted || grid.dataset.renderSig === renderSig) && grid.querySelector('.catalog-product-card')) {
         syncGrowthUI();
         updatePaginationControls(filtered.length);
         return;

@@ -266,6 +266,11 @@ function applySiteOffers(list) {
                 var html = page.map(function (p, i) { return buildCard(p, i); }).join('');
                 window.__earlyGridHtml = html;
                 grid.innerHTML = html;
+                // v2.9.25: publish the same signature app.js computes. app.js then skips rebuilding the
+                // same 16 cards, which was a second full render and a long task of its own.
+                try {
+                    window.__earlyIds = page.map(function (p) { return String(p._id); }).join('|');
+                } catch (e) {}
                 if (window.applyTechReveal) window.applyTechReveal(grid);
             } catch (e) { if (window.__catalogDebug) console.error('catalog-core failed: ' + (e && e.message)); }
         });

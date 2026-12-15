@@ -114,6 +114,12 @@ function createRateLimiter({ windowMs = 60000, max = 60, keyPrefix = 'generic' }
   };
 }
 const publicWriteLimiter = createRateLimiter({ windowMs: 60_000, max: 40, keyPrefix: 'public-write' });
+// v2.9.25: machine traffic, not user actions. A page with a bad CSP rule can send a report per
+// violation and a busy visitor can send several beacons a minute, so these two get their own
+// generous budgets instead of the 40/min public-write one - which was returning 429 and dropping
+// the reports and the beacons.
+const cspReportLimiter = createRateLimiter({ windowMs: 60_000, max: 300, keyPrefix: 'csp-report' });
+const analyticsLimiter = createRateLimiter({ windowMs: 60_000, max: 240, keyPrefix: 'analytics-track' });
 const orderLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 12, keyPrefix: 'order' });
 const maintenanceLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 8, keyPrefix: 'maintenance' });
 const loginLimiter = createRateLimiter({ windowMs: 15 * 60_000, max: 10, keyPrefix: 'admin-login' });
@@ -3998,12 +4004,12 @@ app.get('/api/admin/analytics/archives/:month', requireAdminAuth, requirePermiss
 });
 
 // H5: CSP violation reports (Report-Only policy in vercel.json). Logged to the Vercel logs only, truncated, no storage.
-app.post('/api/csp-report', publicWriteLimiter, express.json({ type: () => true, limit: '20kb' }), (req, res) => {
+app.post('/api/csp-report', cspReportLimiter, express.json({ type: () => true, limit: '20kb' }), (req, res) => {
   try { console.warn('CSP-REPORT', JSON.stringify(req.body || {}).slice(0, 600)); } catch (_) {}
   res.status(204).end();
 });
 
-app.post('/api/analytics/track', publicWriteLimiter, async (req, res) => {
+app.post('/api/analytics/track', analyticsLimiter, async (req, res) => {
   try {
     await ensureDBConnection();
     const body = req.body || {};
