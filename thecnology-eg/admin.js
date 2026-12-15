@@ -3985,7 +3985,115 @@ document.addEventListener('keydown', (event) => {
   function openShippingEditor(order){document.getElementById('v101ShippingModal')?.remove();const m=document.createElement('div');m.id='v101ShippingModal';m.className='v101-modal';m.innerHTML=`<div class="v101-modal-backdrop"></div><section class="v101-modal-card v101-shipping-editor"><header><div><small>الطلب ${esc(order.orderNumber)}</small><h2>بيانات شركة الشحن</h2><p>سيشاهد العميل هذه البيانات عند تتبع الطلب.</p></div><button class="v101-modal-close">×</button></header><div class="v101-form-grid"><label><span>شركة الشحن</span><input id="v101Carrier" value="${esc(order.shippingCarrier||'')}" placeholder="مثال: Bosta / Mylerz"></label><label><span>رقم البوليصة / التتبع</span><input id="v101TrackingNo" dir="ltr" value="${esc(order.trackingNumber||'')}"></label><label class="wide"><span>رابط التتبع الخارجي (اختياري)</span><input id="v101TrackingUrl" dir="ltr" value="${esc(order.trackingUrl||'')}" placeholder="https://..."></label><label><span>موعد التسليم المتوقع</span><input id="v101Eta" type="date" value="${order.estimatedDeliveryAt?new Date(order.estimatedDeliveryAt).toISOString().slice(0,10):''}"></label></div><footer><button class="secondary v101-modal-close2">إلغاء</button><button class="primary" id="v101SaveShipping">حفظ بيانات الشحن</button></footer></section>`;document.body.appendChild(m);const close=()=>m.remove();m.querySelector('.v101-modal-backdrop').onclick=close;m.querySelector('.v101-modal-close').onclick=close;m.querySelector('.v101-modal-close2').onclick=close;m.querySelector('#v101SaveShipping').onclick=async()=>{const btn=m.querySelector('#v101SaveShipping');btn.disabled=true;try{const d=await api(`/api/admin/orders/${order._id}/shipping`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({shippingCarrier:m.querySelector('#v101Carrier').value,trackingNumber:m.querySelector('#v101TrackingNo').value,trackingUrl:m.querySelector('#v101TrackingUrl').value,estimatedDeliveryAt:m.querySelector('#v101Eta').value||null})});Object.assign(order,d.order||{});showToast('✅ تم حفظ بيانات الشحن');close();window.openOrderDetails(order._id);}catch(e){alert(e.message);}finally{btn.disabled=false;}};}
 
   const selectedProducts=new Set();
-  function injectBulkToolbar(){const table=document.getElementById('adminProductsTable');if(!table||document.getElementById('v101BulkToolbar'))return;const container=table.closest('.glass-panel')||table.parentElement;const bar=document.createElement('div');bar.id='v101BulkToolbar';bar.className='v101-bulk-toolbar';bar.innerHTML=`<div><span class="material-symbols-outlined">select_check_box</span><strong><b id="v101SelectedCount">0</b> محدد</strong></div><select id="v101BulkAction"><option value="">اختر إجراءً جماعياً</option><option value="hide">إخفاء المنتجات</option><option value="show">إظهار المنتجات</option><option value="featured">تمييز المنتجات</option><option value="unfeatured">إلغاء التمييز</option><option value="category">نقل إلى قسم</option><option value="price_percent">تعديل السعر بنسبة %</option></select><input id="v101BulkValue" class="hidden" placeholder="القيمة"><button id="v101BulkApply">تنفيذ</button><button id="v101BulkClear" class="secondary">إلغاء التحديد</button>`;container.insertBefore(bar,container.firstChild);bar.querySelector('#v101BulkAction').onchange=e=>{const inp=bar.querySelector('#v101BulkValue');inp.classList.toggle('hidden',!['category','price_percent'].includes(e.target.value));inp.placeholder=e.target.value==='category'?'اسم القسم':'النسبة مثال 10 أو -5';syncBulkSelection();};bar.querySelector('#v101BulkClear').onclick=()=>{selectedProducts.clear();syncBulkSelection();decorateProductRows();};bar.querySelector('#v101BulkApply').onclick=applyBulkAction;
+  /* v2.9.20: the bulk action and the sort control were native <select> elements. Their
+     closed state can be styled, but the open list is drawn by the browser, so it came out
+     as a plain white box that ignored the admin's surface, width and anchor. They are real
+     menus now: a button, a list anchored under it, keyboard handling and outside click. */
+  function adminMenuHtml(id, label, options, extraClass) {
+    const items = options.map(function (o) {
+      return '<button type="button" class="adm-menu__item" role="option" data-value="' +
+        escapeAdminProductHtml(o.v) + '" aria-selected="false">' + escapeAdminProductHtml(o.t) + '</button>';
+    }).join('');
+    return '<div class="adm-menu ' + (extraClass || '') + '" data-menu>' +
+      '<button type="button" class="adm-menu__btn" aria-haspopup="listbox" aria-expanded="false">' +
+        '<span class="adm-menu__label">' + escapeAdminProductHtml(label) + '</span>' +
+        '<span class="material-symbols-outlined adm-menu__caret" aria-hidden="true">expand_more</span>' +
+      '</button>' +
+      '<div class="adm-menu__list" role="listbox" hidden>' + items + '</div>' +
+      '<input type="hidden" id="' + id + '" value="">' +
+    '</div>';
+  }
+
+  function closeAdminMenu(menu, focus) {
+    if (!menu) return;
+    menu.dataset.open = 'false';
+    const btn = menu.querySelector('.adm-menu__btn');
+    const list = menu.querySelector('.adm-menu__list');
+    if (btn) { btn.setAttribute('aria-expanded', 'false'); }
+    if (list) { list.hidden = true; }
+    if (focus && btn) { btn.focus(); }
+  }
+
+  function wireAdminMenu(scope) {
+    const menu = scope && (scope.matches && scope.matches('.adm-menu') ? scope : scope.querySelector('.adm-menu'));
+    if (!menu || menu.dataset.wired === '1') return;
+    menu.dataset.wired = '1';
+    const btn = menu.querySelector('.adm-menu__btn');
+    const list = menu.querySelector('.adm-menu__list');
+    const input = menu.querySelector('input[type="hidden"]');
+    const labelEl = menu.querySelector('.adm-menu__label');
+    const items = [].slice.call(menu.querySelectorAll('.adm-menu__item'));
+    const defaultLabel = labelEl ? labelEl.textContent : '';
+    function open() {
+      [].slice.call(document.querySelectorAll('.adm-menu[data-open="true"]')).forEach(function (other) {
+        if (other !== menu) closeAdminMenu(other, false);
+      });
+      menu.dataset.open = 'true';
+      btn.setAttribute('aria-expanded', 'true');
+      list.hidden = false;
+      // size from the content: pin only the inline-start edge, let the list take its longest
+      // item, and measure the natural height before deciding whether it fits below or above.
+      list.style.insetInlineEnd = 'auto';
+      list.style.width = 'max-content';
+      list.style.maxWidth = Math.min(320, innerWidth - 24) + 'px';
+      list.style.maxHeight = 'none';
+      const natural = list.scrollHeight;
+      const r = btn.getBoundingClientRect();
+      const below = innerHeight - r.bottom - 12;
+      const above = r.top - 12;
+      // stay anchored under the button and scroll unless there is genuinely no room below
+      const side = (below < natural * 0.7 && above >= natural) ? 'up' : 'down';
+      list.dataset.side = side;
+      list.style.maxHeight = Math.max(140, Math.min(natural, side === 'up' ? above : below, 320)) + 'px';
+      const chosen = items.filter(function (i) { return i.getAttribute('aria-selected') === 'true'; })[0] || items[0];
+      items.forEach(function (i) { i.removeAttribute('data-active'); });
+      if (chosen) { chosen.setAttribute('data-active', 'true'); }
+    }
+    function toggle() {
+      if (list.hidden) { open(); } else { closeAdminMenu(menu, true); }
+    }
+    function choose(item) {
+      input.value = item.dataset.value;
+      items.forEach(function (i) { i.setAttribute('aria-selected', i === item ? 'true' : 'false'); });
+      if (labelEl) { labelEl.textContent = item.dataset.value ? item.textContent.trim() : defaultLabel; }
+      closeAdminMenu(menu, true);
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    btn.addEventListener('click', function (e) { e.stopPropagation(); toggle(); });
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        open();
+        const active = items.filter(function (i) { return i.dataset.active === 'true'; })[0] || items[0];
+        if (active) { active.focus(); }
+      } else if (e.key === 'Escape') { closeAdminMenu(menu, false); }
+    });
+    items.forEach(function (item) {
+      item.addEventListener('click', function (e) { e.stopPropagation(); choose(item); });
+      item.addEventListener('keydown', function (e) {
+        const i = items.indexOf(item);
+        if (e.key === 'ArrowDown') { e.preventDefault(); (items[i + 1] || items[0]).focus(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); (items[i - 1] || items[items.length - 1]).focus(); }
+        else if (e.key === 'Home') { e.preventDefault(); items[0].focus(); }
+        else if (e.key === 'End') { e.preventDefault(); items[items.length - 1].focus(); }
+        else if (e.key === 'Escape') { e.preventDefault(); closeAdminMenu(menu, true); }
+        else if (e.key === 'Tab') { closeAdminMenu(menu, false); }
+        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(item); }
+      });
+    });
+    document.addEventListener('click', function (e) {
+      if (!menu.contains(e.target)) closeAdminMenu(menu, false);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && menu.dataset.open === 'true') closeAdminMenu(menu, true);
+    });
+  }
+
+  // the sort control lives in another closure, so the menu helpers have to be reachable there
+  window.adminMenuHtml = adminMenuHtml;
+  window.wireAdminMenu = wireAdminMenu;
+
+  function injectBulkToolbar(){const table=document.getElementById('adminProductsTable');if(!table||document.getElementById('v101BulkToolbar'))return;const container=table.closest('.glass-panel')||table.parentElement;const bar=document.createElement('div');bar.id='v101BulkToolbar';bar.className='v101-bulk-toolbar';bar.innerHTML=`<div><span class="material-symbols-outlined">select_check_box</span><strong><b id="v101SelectedCount">0</b> محدد</strong></div>${adminMenuHtml('v101BulkAction','إجراء جماعي',[{v:'',t:'اختر إجراءً جماعياً'},{v:'hide',t:'إخفاء المنتجات'},{v:'show',t:'إظهار المنتجات'},{v:'featured',t:'تمييز المنتجات'},{v:'unfeatured',t:'إلغاء التمييز'},{v:'category',t:'نقل إلى قسم'},{v:'price_percent',t:'تعديل السعر بنسبة %'}])}<input id="v101BulkValue" class="hidden" placeholder="القيمة"><button id="v101BulkApply">تنفيذ</button><button id="v101BulkClear" class="secondary">إلغاء التحديد</button>`;container.insertBefore(bar,container.firstChild);wireAdminMenu(bar);bar.querySelector('#v101BulkAction').onchange=e=>{const inp=bar.querySelector('#v101BulkValue');inp.classList.toggle('hidden',!['category','price_percent'].includes(e.target.value));inp.placeholder=e.target.value==='category'?'اسم القسم':'النسبة مثال 10 أو -5';syncBulkSelection();};bar.querySelector('#v101BulkClear').onclick=()=>{selectedProducts.clear();syncBulkSelection();decorateProductRows();};bar.querySelector('#v101BulkApply').onclick=applyBulkAction;
     new MutationObserver(()=>decorateProductRows()).observe(table,{childList:true});decorateProductRows();
   }
   function decorateProductRows(){const table=document.getElementById('adminProductsTable');if(!table)return;const products=window.filteredProducts||[],start=((window.currentPage||1)-1)*(window.ITEMS_PER_PAGE||20);[...table.querySelectorAll('tr.product-admin-row')].forEach((row,i)=>{const p=products[start+i];if(!p)return;row.dataset.productId=p._id;let cb=row.querySelector('.v101-product-check');if(!cb){cb=document.createElement('input');cb.type='checkbox';cb.className='v101-product-check';const cell=row.querySelector('.product-admin-cell');cell?.prepend(cb);cb.onclick=e=>e.stopPropagation();cb.onchange=()=>{cb.checked?selectedProducts.add(p._id):selectedProducts.delete(p._id);syncBulkSelection();};}cb.checked=selectedProducts.has(p._id);});syncBulkSelection();}
@@ -3999,6 +4107,7 @@ document.addEventListener('keydown', (event) => {
     const apply=document.getElementById('v101BulkApply');
     const clear=document.getElementById('v101BulkClear');
     if(act)act.disabled=!n;
+    const actBtn=document.querySelector('#v101BulkToolbar .adm-menu__btn');if(actBtn)actBtn.disabled=!n;
     if(val)val.disabled=!n;
     if(clear)clear.disabled=!n;
     if(apply)apply.disabled=!n||!act||!act.value;
@@ -4057,9 +4166,10 @@ document.addEventListener('keydown', (event) => {
     if(!meta) return;
     const wrap=document.createElement('div');
     wrap.id='v102ProductSortWrap';
-    wrap.innerHTML=`<label for="v102ProductSort">ترتيب</label><select id="v102ProductSort"><option value="default">الترتيب الحالي</option><option value="name_asc">الاسم أ ← ي</option><option value="name_desc">الاسم ي ← أ</option><option value="price_desc">السعر: الأعلى أولاً</option><option value="price_asc">السعر: الأقل أولاً</option><option value="stock_asc">المخزون: الأقل أولاً</option><option value="stock_desc">المخزون: الأعلى أولاً</option></select>`;
+    wrap.innerHTML=`<label for="v102ProductSort">ترتيب</label>${adminMenuHtml('v102ProductSort','الترتيب الحالي',[{v:'default',t:'الترتيب الحالي'},{v:'name_asc',t:'الاسم أ ← ي'},{v:'name_desc',t:'الاسم ي ← أ'},{v:'price_desc',t:'السعر: الأعلى أولاً'},{v:'price_asc',t:'السعر: الأقل أولاً'},{v:'stock_asc',t:'المخزون: الأقل أولاً'},{v:'stock_desc',t:'المخزون: الأعلى أولاً'}],'adm-menu--sort')}`;
     meta.appendChild(wrap);
-    wrap.querySelector('select').addEventListener('change',e=>{productSort=e.target.value;applyProductSort(true);});
+    wireAdminMenu(wrap);
+    wrap.querySelector('#v102ProductSort').addEventListener('change',e=>{productSort=e.target.value;applyProductSort(true);});
   }
 
   function sortArray(arr){

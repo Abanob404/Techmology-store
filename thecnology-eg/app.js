@@ -2466,6 +2466,8 @@ document.addEventListener('DOMContentLoaded', () => {
         menu.classList.toggle('flex', open);
         if (btn) btn.setAttribute('aria-expanded', String(open));
     };
+    // v2.9.21: capture phase. programs.min.js and maintenance.min.js take the tap on the header
+    // and stop it before it bubbles to document, so a bubble-phase listener never ran there.
     document.addEventListener('click', event => {
         const target = event.target;
         const btn = target && target.closest ? target.closest('#mobileMenuBtn') : null;
@@ -2476,7 +2478,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         const menu = document.getElementById('mobileMenu');
         if (menu && !menu.classList.contains('hidden') && !menu.contains(target)) setOpen(false);
-    });
+    }, true);
     document.addEventListener('keydown', event => { if (event.key === 'Escape') setOpen(false); });
 })();
 });

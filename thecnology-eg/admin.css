@@ -593,8 +593,49 @@ html.dark select option:checked{background-color:#1a8fd6;color:#ffffff}
   #adminMainScroll #panel-products .stock-stepper button{width:44px!important;height:44px!important;min-width:44px!important;min-height:44px!important}
   #adminMainScroll #panel-products .stock-stepper input{width:52px!important;min-width:52px!important;height:44px!important;min-height:44px!important}
   #panel-products .row-action{width:34px!important;height:34px!important;min-width:34px!important;min-height:34px!important}
-  #panel-products .products-admin-table th:nth-child(1){width:46%!important}
-  #panel-products .products-admin-table th:nth-child(4){width:20%!important}
-  #panel-products .products-admin-table th:nth-child(5){width:20%!important}
-  #panel-products .products-admin-table th:nth-child(7){width:14%!important}
 }
+
+/* ============================================================
+   v2.9.20 — real dropdown menus
+   The bulk action and the sort control were native <select>s. Their closed state took the
+   admin's styles, but the open list is drawn by the browser: white panel, default text,
+   no anchor to its button, wider than it. These are proper menus on the admin's surface.
+   ============================================================ */
+.adm-menu{position:relative;display:inline-flex;max-width:100%}
+.adm-menu__btn{display:inline-flex;align-items:center;gap:8px;min-height:42px;padding:0 14px;border-radius:10px;
+  border:1px solid rgb(var(--color-outline-variant)/.55);background:rgb(var(--color-surface-container-lowest));
+  color:rgb(var(--color-on-surface));font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;max-width:100%}
+.adm-menu__btn:hover{background:rgb(var(--color-surface-container))}
+.adm-menu__btn:focus-visible{outline:2px solid rgb(var(--color-primary));outline-offset:2px}
+.adm-menu__btn:disabled{opacity:.45;cursor:not-allowed}
+.adm-menu__label{overflow:hidden;text-overflow:ellipsis}
+.adm-menu__caret{font-size:18px;flex:0 0 auto;transition:transform .15s ease}
+.adm-menu[data-open="true"] .adm-menu__caret{transform:rotate(180deg)}
+.adm-menu__list{position:absolute;z-index:90;top:calc(100% + 6px);inset-inline-start:0;inset-inline-end:auto;min-width:100%;
+  width:max-content;max-width:min(320px,calc(100vw - 24px));max-height:min(320px,60vh);overflow:auto;padding:6px;
+  background:rgb(var(--color-surface-container-lowest));border:1px solid rgb(var(--color-outline-variant)/.45);
+  border-radius:14px;box-shadow:0 22px 60px rgba(0,0,0,.32)}
+.adm-menu__list[hidden]{display:none}
+.adm-menu__item{display:flex;align-items:center;width:100%;min-height:40px;padding:0 12px;border:0;border-radius:9px;
+  background:transparent;color:rgb(var(--color-on-surface));font-size:13px;font-weight:600;text-align:start;
+  cursor:pointer;white-space:nowrap}
+.adm-menu__item:hover,.adm-menu__item[data-active="true"]{background:rgb(var(--color-primary)/.12)}
+.adm-menu__item[aria-selected="true"]{color:rgb(var(--color-primary));font-weight:800}
+.adm-menu__item:focus-visible{outline:2px solid rgb(var(--color-primary));outline-offset:-2px}
+.v101-bulk-toolbar .adm-menu{flex:0 0 auto}
+.v101-bulk-toolbar .adm-menu__btn{min-height:42px;min-width:180px;justify-content:space-between}
+#v102ProductSortWrap .adm-menu__btn{min-height:38px;min-width:150px;justify-content:space-between}
+@media(max-width:767px){
+  .v101-bulk-toolbar .adm-menu{width:100%}
+  .v101-bulk-toolbar .adm-menu__btn{width:100%;min-width:0}
+  #v102ProductSortWrap .adm-menu{width:100%}
+  #v102ProductSortWrap .adm-menu__btn{width:100%;min-width:0}
+  .adm-menu__list{max-width:calc(100vw - 24px)}
+}
+.adm-menu__list[data-side="up"]{top:auto;bottom:calc(100% + 6px)}
+/* the bulk bar's generic button rule is more specific than .adm-menu__item, so state it here */
+.v101-bulk-toolbar .adm-menu__item{min-height:40px;padding:0 12px;border-radius:9px;background:transparent;
+  color:rgb(var(--color-on-surface));font-weight:600}
+.v101-bulk-toolbar .adm-menu__item:hover,.v101-bulk-toolbar .adm-menu__item[data-active="true"]{background:rgb(var(--color-primary)/.12)}
+.v101-bulk-toolbar .adm-menu__item[aria-selected="true"]{background:rgb(var(--color-primary)/.16);
+  color:rgb(var(--color-primary));font-weight:800}
